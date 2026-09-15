@@ -192,6 +192,7 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     @Published var isGeneratingRecommendations = false
+    @Published var recommendationError: String?
     @Published var workoutEndedAt: Date = .now
 
     @Published var currentFocusIndexState: FocusIndex? = nil {
@@ -207,9 +208,6 @@ class SetLoggingViewModel: ObservableObject {
     private var isNewExerciseSession = false
     private var startedAt: Date?
     @Published private(set) var stopwatchStartedAt: Date?
-
-    private let shouldRelaxCompletionRequirementForUITests =
-        ProcessInfo.processInfo.arguments.contains("UI_TEST_SKIP_FIRST_TIME_PROMPT")
 
     init(
         mode: SetLoggingMode,
@@ -253,6 +251,7 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     func saveWorkout() {
+        guard hasCompletedAnySet else { return }
         switch mode {
         case .add:
             let completedAt = Date()
@@ -264,7 +263,7 @@ class SetLoggingViewModel: ObservableObject {
                 name: selectedExercise,
                 type: .strength,
                 strengthSets: sets
-                    .filter { $0.isCompleted }
+                    .filter { $0.isCompleted && $0.reps > 0 }
                     .map { set in
                         StrengthSet(
                             weightInLbs: set.weightInLbs,
@@ -280,7 +279,7 @@ class SetLoggingViewModel: ObservableObject {
             SetLoggingSessionStore.clear()
         case .edit(let exercise):
             let updatedSets = sets
-                .filter { $0.isCompleted }
+                .filter { $0.isCompleted && $0.reps > 0 }
                 .map { set in
                     StrengthSet(
                         weightInLbs: set.weightInLbs,
@@ -325,6 +324,7 @@ class SetLoggingViewModel: ObservableObject {
 
     func generateWeightAndSetSuggestion(insertionMode: AISuggestionInsertionMode) {
         guard !isGeneratingRecommendations else { return }
+        recommendationError = nil
         isGeneratingRecommendations = true
         Task { [weak self] in
             guard let self else { return }
@@ -337,6 +337,7 @@ class SetLoggingViewModel: ObservableObject {
             guard let content = try? await recommender.respond().content else {
                 await MainActor.run {
                     self.isGeneratingRecommendations = false
+                    self.recommendationError = "Recommendations aren't available right now. You can still add sets manually."
                 }
                 return
             }
@@ -393,24 +394,31 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     var hasCompletedAnySet: Bool {
-        if shouldRelaxCompletionRequirementForUITests {
-            return !sets.isEmpty
-        }
-        return sets.first { $0.isCompleted } != nil
+        return completedSetCount > 0
     }
 
     func toggleSetCompletion(setIndex: Int) {
+        guard sets.indices.contains(setIndex), sets[setIndex].reps > 0 else { return }
         let isCompleted = sets[setIndex].isCompleted
         withAnimation {
             sets[setIndex].isCompleted = !isCompleted
         }
-        if !isCompleted {
+        if !isCompleted && isInAddMode {
             restartStopwatchAfterLoggedSet()
         }
     }
 
     var focusedFieldType: RecordType? {
         return currentFocusIndexState?.type
+    }
+
+    var focusedSetID: UUID? {
+        guard let setIndex = currentFocusIndexState?.setIndex,
+              sets.indices.contains(setIndex)
+        else {
+            return nil
+        }
+        return sets[setIndex].id
     }
 
     func isFocused(at setIndex: Int, type: RecordType) -> Bool {
@@ -429,6 +437,9 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     func onNumberPadReturn() {
+        if let index = currentFocusIndexState?.setIndex,
+           currentFocusIndexState?.type == .rep,
+           sets[index].reps == 0 { return }
         let nextFocus = currentFocusIndexState?.next()
         withAnimation {
             if currentFocusIndexState?.type == .rep,
@@ -436,7 +447,7 @@ class SetLoggingViewModel: ObservableObject {
             {
                 let wasCompleted = sets[setIndex].isCompleted
                 sets[setIndex].isCompleted = true
-                if !wasCompleted {
+                if !wasCompleted && isInAddMode {
                     restartStopwatchAfterLoggedSet()
                 }
             }
@@ -484,9 +495,6 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     func onAppear() {
-        if isInAddMode && sets.count > 0 {
-            currentFocusIndexState = .initial
-        }
         if isInAddMode, let stopwatchStartedAt {
             WorkoutStopwatchLiveActivityController.shared.restartStopwatch(
                 exerciseName: selectedExercise,
@@ -497,7 +505,10 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     var numberPadValueBinding: Binding<Int>? {
-        guard let currentFocusIndexState else {
+        guard let currentFocusIndexState,
+              currentFocusIndexState.type == .rep,
+              sets.indices.contains(currentFocusIndexState.setIndex)
+        else {
             return nil
         }
         return Binding<Int>(
@@ -505,16 +516,33 @@ class SetLoggingViewModel: ObservableObject {
                 guard let self else {
                     return 0
                 }
-                let set = sets[currentFocusIndexState.setIndex]
-                return currentFocusIndexState.type == .weight ? Int(set.weightInLbs) : set.reps
+                return sets[currentFocusIndexState.setIndex].reps
             },
             set: { [weak self] value in
-                if currentFocusIndexState.type == .weight {
-                    self?.sets[currentFocusIndexState.setIndex].weightInLbs = Double(value)
-                } else {
-                    self?.sets[currentFocusIndexState.setIndex].reps = value
-                }
+                guard let self, sets.indices.contains(currentFocusIndexState.setIndex) else { return }
+                sets[currentFocusIndexState.setIndex].reps = value
+                if value == 0 { sets[currentFocusIndexState.setIndex].isCompleted = false }
             })
+    }
+
+    var focusedWeightValueBinding: Binding<Double>? {
+        guard let currentFocusIndexState,
+              currentFocusIndexState.type == .weight,
+              sets.indices.contains(currentFocusIndexState.setIndex)
+        else {
+            return nil
+        }
+
+        return Binding<Double>(
+            get: { [weak self] in
+                guard let self, sets.indices.contains(currentFocusIndexState.setIndex) else { return 0 }
+                return sets[currentFocusIndexState.setIndex].weightInLbs
+            },
+            set: { [weak self] value in
+                guard let self, sets.indices.contains(currentFocusIndexState.setIndex) else { return }
+                sets[currentFocusIndexState.setIndex].weightInLbs = max(0, value)
+            }
+        )
     }
 
     var isStopwatchRunning: Bool {
@@ -522,7 +550,7 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     var completedSetCount: Int {
-        sets.filter(\.isCompleted).count
+        sets.filter { $0.isCompleted && $0.reps > 0 }.count
     }
 
     func stopwatchElapsedSeconds(at date: Date = Date()) -> Int {

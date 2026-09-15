@@ -7,20 +7,45 @@
 
 import SwiftUI
 import SwiftData
+import UIKit
 
 @main
 struct FitnessTrackerApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
-    @AppStorage(AppAccentColor.storageKey) private var appAccentColorID = AppAccentColor.brat.rawValue
+    @AppStorage(AppAccentColor.storageKey) private var appAccentColorID = AppAccentColor.defaultAccent.rawValue
     private let isUITestSession: Bool
     private let forceOnboardingForUITests: Bool
     private let completeOnboardingForUITests: Bool
 
     init() {
+        AppAccentColor.migrateStoredValueIfNeeded()
         let launchArguments = ProcessInfo.processInfo.arguments
         let environment = ProcessInfo.processInfo.environment
         let shouldResetForUITests = launchArguments.contains("UI_TEST_RESET")
+        #if DEBUG
+        if shouldResetForUITests {
+            UserDefaults.standard.set(
+                AppAccentColor.defaultAccent.rawValue,
+                forKey: AppAccentColor.storageKey
+            )
+        }
+        if launchArguments.contains("UI_TEST_DISABLE_ANIMATIONS") {
+            UIView.setAnimationsEnabled(false)
+        }
+        if let override = environment["UI_TEST_SHADOW_OVERRIDE"] {
+            let components = override.split(separator: ",")
+            if components.count == 2,
+               let x = Double(components[0]),
+               let y = Double(components[1])
+            {
+                FormShadowInteractionModel.shared.applyTestOverride(
+                    x: CGFloat(x),
+                    y: CGFloat(y)
+                )
+            }
+        }
+        #endif
         self.forceOnboardingForUITests = launchArguments.contains("UI_TEST_FORCE_ONBOARDING")
         self.completeOnboardingForUITests = launchArguments.contains("UI_TEST_COMPLETE_ONBOARDING")
         self.isUITestSession = shouldResetForUITests
@@ -54,8 +79,17 @@ struct FitnessTrackerApp: App {
                 }
             }
             .tint(AppAccentColor.fromStoredValue(appAccentColorID).color)
+            .preferredColorScheme(uiTestColorScheme)
+            .dynamicTypeSize(uiTestDynamicTypeRange)
+            .overlay(alignment: .topLeading) {
+                FormShadowInteractionLayer()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase != .active {
+                FormShadowInteractionModel.shared.reset(animated: false)
+            }
+
             if newPhase == .background {
                 BackgroundSyncManager.shared.schedule()
             } else if newPhase == .active {
@@ -63,6 +97,22 @@ struct FitnessTrackerApp: App {
                 SetLoggingSessionStore.clearRestoreRequestIfOwned(by: AppProcessSession.currentID)
             }
         }
+    }
+
+    private var uiTestColorScheme: ColorScheme? {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("UI_TEST_DARK_MODE") { return .dark }
+        #endif
+        return nil
+    }
+
+    private var uiTestDynamicTypeRange: ClosedRange<DynamicTypeSize> {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("UI_TEST_ACCESSIBILITY_TEXT") {
+            return .accessibility2 ... .accessibility2
+        }
+        #endif
+        return .xSmall ... .accessibility5
     }
 
     private var shouldShowOnboarding: Bool {
@@ -82,98 +132,142 @@ private struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [
-                    accentColor.opacity(0.15),
-                    Color(.systemBackground),
-                    accentColor.opacity(0.08),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+            SkeuomorphicScreenBackground(accent: accentColor)
 
-            VStack(spacing: 18) {
-                Spacer(minLength: 20)
+            GeometryReader { proxy in
+                ScrollView {
+                    VStack(spacing: 20) {
+                        Spacer(minLength: 24)
 
-                Image(systemName: "heart.text.square.fill")
-                    .font(.system(size: 42, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .padding(24)
-                    .glassEffect(.regular.tint(accentColor.opacity(0.08)))
+                        SkeuomorphicMetalIcon(
+                            systemName: "heart.text.square.fill",
+                            size: 88,
+                            accent: accentColor
+                        )
 
-                VStack(spacing: 10) {
-                    Text("Enable HealthKit Sync")
-                        .font(.system(size: 34, weight: .heavy))
-                        .multilineTextAlignment(.center)
-                        .accessibilityIdentifier("onboarding.title")
+                        VStack(spacing: 11) {
+                            Text("WORKOUTS & HEALTH")
+                                .font(.caption2.weight(.heavy))
+                                .tracking(1.15)
+                                .foregroundStyle(accentColor)
 
-                    Text("Allow FitnessTracker to use your Health app workout data to auto-add exercises.")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .accessibilityIdentifier("onboarding.message")
-                }
+                            Text("Connect Apple Health")
+                                .font(.system(.largeTitle, design: .default, weight: .bold))
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("onboarding.title")
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("How your data is used")
-                        .font(.headline)
-                    Text("• Workout type and date are used to auto-add matching exercise entries.")
-                        .foregroundStyle(.secondary)
-                    Text("• Estimated duration and calories help prefill suggested set context.")
-                        .foregroundStyle(.secondary)
-                    Text("• Data stays on-device unless you explicitly export to Health.")
-                        .foregroundStyle(.secondary)
-                }
-                .font(.subheadline)
-                .padding(16)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.horizontal, 24)
+                            Text("Bring your training together. Connect Apple Health, or start logging now and connect later.")
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("onboarding.message")
+                        }
+                        .padding(.horizontal, FormLayoutMetrics.modalMargin)
 
-                if let healthKitMessage {
-                    Text(healthKitMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .accessibilityIdentifier("onboarding.healthkitMessage")
-                }
+                        VStack(alignment: .leading, spacing: 12) {
+                            SkeuomorphicSectionHeader(
+                                title: "How your data is used",
+                                systemName: "lock.shield.fill"
+                            )
+                            SkeuomorphicDivider()
 
-                Button {
-                    enableHealthKitAndFinish()
-                } label: {
-                    if isRequestingHealthKit {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                    } else {
-                        Text("Enable HealthKit Sync")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                            onboardingDetail(
+                                systemName: "calendar.badge.plus",
+                                text: "Workout type and date are used to auto-add matching exercise entries."
+                            )
+                            onboardingDetail(
+                                systemName: "gauge.with.dots.needle.33percent",
+                                text: "Estimated duration and calories help prefill suggested set context."
+                            )
+                            onboardingDetail(
+                                systemName: "iphone.gen3.radiowaves.left.and.right",
+                                text: "Data stays on-device unless you explicitly export to Health."
+                            )
+                        }
+                        .font(.subheadline)
+                        .padding(FormLayoutMetrics.screenMargin)
+                        .skeuomorphicPanel(
+                            cornerRadius: FormLayoutMetrics.heroCornerRadius,
+                            level: .hero,
+                            accent: accentColor
+                        )
+                        .padding(.horizontal, FormLayoutMetrics.modalMargin)
+
+                        if let healthKitMessage {
+                            Text(healthKitMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(12)
+                                .skeuomorphicInset(
+                                    cornerRadius: FormLayoutMetrics.controlCornerRadius,
+                                    accent: accentColor
+                                )
+                                .padding(.horizontal, FormLayoutMetrics.modalMargin)
+                                .accessibilityIdentifier("onboarding.healthkitMessage")
+                        }
+
+                        Button {
+                            enableHealthKitAndFinish()
+                        } label: {
+                            if isRequestingHealthKit {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                            } else {
+                                Text("Connect Apple Health")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                            }
+                        }
+                        .disabled(isRequestingHealthKit)
+                        .buttonStyle(SkeuomorphicButtonStyle(kind: .primary, accent: accentColor))
+                        .padding(.horizontal, FormLayoutMetrics.modalMargin)
+                        .accessibilityIdentifier("onboarding.enableHealthKitButton")
+
+                        Button {
+                            onFinish()
+                        } label: {
+                            Text("Start logging")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 144)
+                                .frame(minHeight: 46)
+                        }
+                        .buttonStyle(SkeuomorphicButtonStyle(kind: .secondary, accent: accentColor))
+                        .padding(.bottom, 18)
+                        .accessibilityIdentifier("onboarding.notNowButton")
+
+                        Spacer()
                     }
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: proxy.size.height)
                 }
-                .disabled(isRequestingHealthKit)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(accentColor)
-                )
-                .clipShape(Capsule(style: .continuous))
-                .padding(.horizontal, 24)
-                .accessibilityIdentifier("onboarding.enableHealthKitButton")
-
-                Button("Not now") {
-                    onFinish()
-                }
-                .font(.headline)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 18)
-                .accessibilityIdentifier("onboarding.notNowButton")
-
-                Spacer()
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
             }
+        }
+    }
+
+    private func onboardingDetail(systemName: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            Image(systemName: systemName)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(accentColor)
+                .frame(width: 28, height: 28)
+                .skeuomorphicInset(
+                    cornerRadius: FormLayoutMetrics.smallCornerRadius,
+                    accent: accentColor
+                )
+                .accessibilityHidden(true)
+
+            Text(text)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
         }
     }
 

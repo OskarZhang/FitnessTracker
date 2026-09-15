@@ -1,83 +1,135 @@
 import SwiftUI
-import Combine
 import SwiftUIIntrospect
 
 struct ExercisePickerView: View {
     @ObservedObject var viewModel: AddWorkoutViewModel
-
     @Binding var isPresented: Bool
-
     @FocusState private var isNameFocused
     @State private var hasSetInitialFocus = false
-
+    @State private var suggestions: [String] = []
     @StateObject private var searchContext = SearchContext()
+    private let feedback = UIImpactFeedbackGenerator(style: .medium)
 
-    let confirmationImpact = UIImpactFeedbackGenerator(style: .medium)
-
-    init(viewModel: AddWorkoutViewModel, isPresented: Binding<Bool>) {
-        self.viewModel = viewModel
-        self._isPresented = isPresented
+    private var query: String { searchContext.searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canCreate: Bool {
+        !query.isEmpty && !suggestions.contains { $0.caseInsensitiveCompare(query) == .orderedSame }
     }
 
     var body: some View {
-            VStack {
-                TextField("Enter exercise", text: $searchContext.searchText)
-                    .textFieldStyle(.plain)
-                    .listRowSeparator(.hidden)
-                    .autocorrectionDisabled(true)
-                    .font(.system(size: 28))
-                    .fontWeight(.medium)
-                    .padding()
-                    .focused($isNameFocused)
-                    .introspect(.textField, on: .iOS(.v26), customize: { textField in
-                        // this makes keyboard bring-up significantly faster
-                        if !hasSetInitialFocus && isPresented {
-                            textField.becomeFirstResponder()
-                            hasSetInitialFocus = true
+        ZStack {
+            SkeuomorphicScreenBackground()
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search or create an exercise", text: $searchContext.searchText)
+                        .font(.body)
+                        .autocorrectionDisabled()
+                        .focused($isNameFocused)
+                        .submitLabel(.go)
+                        .introspect(.textField, on: .iOS(.v26)) { textField in
+                            if !hasSetInitialFocus && isPresented {
+                                textField.becomeFirstResponder()
+                                hasSetInitialFocus = true
+                            }
                         }
-                    })
-                    .onSubmit {
-                        if searchContext.searchText.isEmpty {
+                        .onSubmit {
+                            guard !query.isEmpty else { return }
+                            select(suggestions.first { $0.caseInsensitiveCompare(query) == .orderedSame } ?? query)
+                        }
+                        .accessibilityIdentifier("addWorkout.exerciseInput")
+                    if !query.isEmpty {
+                        Button {
+                            searchContext.searchText = ""
                             isNameFocused = true
-                            return
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
                         }
-                        viewModel.selectedExercise = searchContext.searchText
-                        confirmationImpact.impactOccurred()
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                        .accessibilityIdentifier("addWorkout.clearSearchButton")
                     }
-                    .accessibilityIdentifier("addWorkout.exerciseInput")
-                    .padding(.top, 8)
-                
-                List(viewModel.getExerciseSuggestions(name: searchContext.searchText), id: \.self) { exerciseName in
-                    Button(action: {
-                        viewModel.selectedExercise = exerciseName
-                        confirmationImpact.impactOccurred()
-                    }) {
-                        Text(exerciseName)
-                            .font(.system(size: 18))
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 52)
+                .workoutFormPanel(cornerRadius: FormLayoutMetrics.controlCornerRadius, depth: .recessed, active: isNameFocused)
+                .padding(.horizontal, FormLayoutMetrics.screenMargin)
+                .padding(.top, 12)
+
+                Text(query.isEmpty ? "Recent & suggested" : (suggestions.isEmpty ? "No matching exercises" : "Search results"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, FormLayoutMetrics.screenMargin)
+
+                List {
+                    ForEach(suggestions, id: \.self) { name in
+                        exerciseButton(name: name, isNew: false)
+                            .accessibilityIdentifier("addWorkout.suggestion.\(name)")
                     }
-                    .accessibilityIdentifier("addWorkout.suggestion.\(exerciseName)")
-                    .listRowSeparator(.hidden)
+                    if canCreate {
+                        exerciseButton(name: query, isNew: true)
+                            .accessibilityIdentifier("addWorkout.createExerciseButton")
+                    }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
                 .accessibilityIdentifier("addWorkout.suggestionsList")
             }
-            .onAppear {
-                isNameFocused = true
+        }
+        .navigationTitle("Exercises")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { isPresented = false }
+                    .accessibilityLabel("Close exercise picker")
+                    .accessibilityIdentifier("addWorkout.closeButton")
             }
-            .navigationTitle("Select an exercise")
-            .navigationBarTitleDisplayMode(.inline)
+        }
+        .onAppear {
+            isNameFocused = true
+            suggestions = viewModel.getExerciseSuggestions(name: query)
+        }
+        .onReceive(searchContext.$debouncedSearchText.removeDuplicates()) { name in
+            suggestions = viewModel.getExerciseSuggestions(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
     }
 
-}
+    private func select(_ name: String) {
+        isNameFocused = false
+        viewModel.selectedExercise = name
+        feedback.impactOccurred()
+    }
 
-#Preview {
-    let exerciseService: ExerciseService = Container.shared.resolve(ExerciseService.self)
-    let healthKitManager: HealthKitManager = Container.shared.resolve(HealthKitManager.self)
-    ExercisePickerView(
-        viewModel: AddWorkoutViewModel(
-            exerciseService: exerciseService,
-            healthKitManager: healthKitManager
-        ),
-        isPresented: .constant(true)
-    )
+    private func exerciseButton(name: String, isNew: Bool) -> some View {
+        Button { select(name) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isNew ? "plus" : "dumbbell.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 32, height: 32)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(isNew ? "Create \(name)" : name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if isNew {
+                        Text("Add your own exercise").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(minHeight: 58)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkoutFormButtonStyle(kind: .molded, cornerRadius: FormLayoutMetrics.cardCornerRadius))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(.init(top: 4, leading: FormLayoutMetrics.screenMargin, bottom: 5, trailing: FormLayoutMetrics.screenMargin))
+    }
 }

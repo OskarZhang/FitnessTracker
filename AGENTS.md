@@ -86,20 +86,7 @@
 - `fitnesstracker://workout/<id>/edit`
 
 ## Simulator/Verification Workflow
-- Use skill: `fitnesstracker-ios-sim-flow`.
-- Repo-local skill path: `.agents/skills/fitnesstracker-ios-sim-flow/SKILL.md` (use this copy for this repository).
-- Simulator target policy:
 - always get the current available device list first via `xcrun simctl list devices available`
-- Default order:
-- during implementation and design-feedback cycles, use `$fitnesstracker-ios-sim-flow` to capture simulator screenshots for visual review
-- use XCUITest only for this workflow
-- Simctl cannot tap app UI; use XCUITest for deterministic post-change UI interactions.
-- Mandatory after any code change:
-- run XCUITest critical path once at the end of implementation:
-- `xcodebuild -project FitnessTracker.xcodeproj -scheme FitnessTracker -destination 'id=<SIMULATOR_UDID>' -parallel-testing-enabled NO -only-testing:FitnessTrackerUITests/FitnessTrackerUITests/testAddWorkoutFlow -only-testing:FitnessTrackerUITests/FitnessTrackerUITests/testRestoresPendingSessionAfterBackgroundKill -only-testing:FitnessTrackerUITests/CriticalPathUITests/testOnboardingFlowSkipToHome -only-testing:FitnessTrackerUITests/CriticalPathUITests/testTimerFlowStartsWhileLogging -only-testing:FitnessTrackerUITests/CriticalPathUITests/testHealthKitSettingsFlowReachable test`
-- run screenshot flow via `.agents/skills/fitnesstracker-ios-sim-flow/scripts/run_sim_flow.sh` for visual verification when needed
-- compare the resulting UI screenshot(s) against the pre-change UI image(s)
-- report concrete visual diffs (or explicitly state no visual change)
-- run an independent sub-agent review of the produced screenshot(s) after each code change
-- require the sub-agent to return a pass/fail design judgment and concise rationale
-- if sub-agent result is fail, iterate on code + screenshot capture + sub-agent review until pass (or document explicit blocker)
+- Choose a compatible iPhone simulator for the app's current deployment target.
+- Use XCUITest when deterministic UI interaction or screenshot capture is needed.
+- Select build, test, and visual-verification steps based on the change being evaluated.

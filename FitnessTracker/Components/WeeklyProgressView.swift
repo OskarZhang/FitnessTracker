@@ -1,165 +1,123 @@
-//
-//  WeeklyProgressView.swift
-//  FitnessTracker
-//
-//  Created by Oskar Zhang
-//
-
 import SwiftUI
-import SwiftUIIntrospect
 
 struct WeeklyProgressView: View {
-    // render 4 weeks of data
-    @State private var weeks: [Date]
-    @State private var height: CGFloat = 100
-    
-    init() {
-        self.weeks = [-3, -2, -1, 0].compactMap { Self.weekStartDate(offset: $0) }
-    }
-    
-    static private func weekStartDate(offset: Int) -> Date? {
-        let today = Date().advanced(by: TimeInterval(offset * 60 * 60 * 24 * 7))
-        let calendar = Calendar.current
-        guard let weekInterval = calendar.dateInterval(of: .weekOfYear, for: today) else {
-            return nil
-        }
-        return calendar.startOfDay(for: weekInterval.start)
-    }
+    @State private var weekOffset = 0
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                HStack {
-                    ForEach(weeks, id: \.self) { date in
-                        WeekCardView(weekStartDate: date)
-                            .containerRelativeFrame(.horizontal)
-                            .id(date)
-                    }
-                }
-                .scrollTargetLayout()
-                .background(.clear)
-            }
-            .contentMargins(.horizontal, 16, for: .scrollContent)
-            .scrollTargetBehavior(.paging)
-            .scrollIndicators(.hidden)
-            .onAppear {
-                proxy.scrollTo(Self.weekStartDate(offset: 0))
-            }
-        }
-        .frame(height: height)
-        .onPreferenceChange(CardHeightsKey.self) { height = $0 }
+        WeekCardView(
+            weekStartDate: weekStart,
+            isCurrentWeek: weekOffset == 0,
+            onPrevious: { weekOffset -= 1 },
+            onNext: { weekOffset += 1 }
+        )
+        .padding(.horizontal, FormLayoutMetrics.screenMargin)
     }
-}
 
-#Preview {
-    WeeklyProgressView()
+    private var weekStart: Date {
+        let calendar = Calendar.current
+        let date = calendar.date(byAdding: .weekOfYear, value: weekOffset, to: .now)!
+        return calendar.dateInterval(of: .weekOfYear, for: date)!.start
+    }
 }
 
 struct WeekCardView: View {
     @ObservedObject private var exerciseService: ExerciseService
-
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let weekStartDate: Date
+    var isCurrentWeek = true
+    var onPrevious: () -> Void = {}
+    var onNext: () -> Void = {}
     private let calendar = Calendar.current
-    @State var weekStartDate: Date
-    @State private var animateSymbols = false
-    
-    init(weekStartDate: Date? = nil, exerciseService: ExerciseService = Container.shared.resolve(ExerciseService.self)) {
-        self._exerciseService = ObservedObject(wrappedValue: exerciseService)
-        if let weekStartDate {
-            self.weekStartDate = weekStartDate
-        } else {
-            let today = Date()
-            let calendar = Calendar.current
-            self.weekStartDate =  calendar.dateInterval(of: .weekOfYear, for: today)!.start
-        }
+
+    init(
+        weekStartDate: Date? = nil,
+        exerciseService: ExerciseService = Container.shared.resolve(ExerciseService.self),
+        isCurrentWeek: Bool = true,
+        onPrevious: @escaping () -> Void = {},
+        onNext: @escaping () -> Void = {}
+    ) {
+        self.weekStartDate = weekStartDate ?? Calendar.current.dateInterval(of: .weekOfYear, for: .now)!.start
+        self.exerciseService = exerciseService
+        self.isCurrentWeek = isCurrentWeek
+        self.onPrevious = onPrevious
+        self.onNext = onNext
     }
-    
-    private let weekdayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "EEE"
-        return formatter
-    }()
+
+    private var trainingDays: Set<Date> {
+        Set(exerciseService.exercises.map { calendar.startOfDay(for: $0.workoutDayReferenceDate) })
+    }
+
+    private var dayDates: [Date] {
+        (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: weekStartDate) }
+    }
+
+    private var activeDayCount: Int {
+        dayDates.filter { trainingDays.contains(calendar.startOfDay(for: $0)) }.count
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            // First row: Weekday names
-            HStack(spacing: 0) {
-                ForEach(0..<7) { index in
-                    Text(getWeekdayName(for: index))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(isCurrentDay(dayIndex: index) ? .accentColor : .primary)
-                        .frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(isCurrentWeek ? "This week" : "Training week")
+                        .font(.headline)
+                    Text("\(activeDayCount) training \(activeDayCount == 1 ? "day" : "days") · \(weekStartDate.formatted(.dateTime.month(.abbreviated).day()))–\(dayDates.last!.formatted(.dateTime.day()))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                weekButton("Previous week", symbol: "chevron.left", action: onPrevious)
+                    .accessibilityIdentifier("home.previousWeekButton")
+                weekButton("Next week", symbol: "chevron.right", action: onNext)
+                    .disabled(isCurrentWeek)
+                    .opacity(isCurrentWeek ? 0.3 : 1)
+                    .accessibilityIdentifier("home.nextWeekButton")
+            }
+            HStack(spacing: 5) {
+                ForEach(dayDates, id: \.self) { date in
+                    let complete = trainingDays.contains(calendar.startOfDay(for: date))
+                    let today = calendar.isDateInToday(date)
+                    VStack(spacing: 8) {
+                        Text(date.formatted(.dateTime.weekday(dynamicTypeSize.isAccessibilitySize ? .narrow : .abbreviated)))
+                            .font(.caption2.weight(today ? .bold : .medium))
+                            .foregroundStyle(today ? Color.accentColor : .secondary)
+                        ZStack {
+                            Circle().fill(complete ? Color.accentColor : Color.primary.opacity(0.055))
+                            if complete {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.background)
+                            } else {
+                                Text(date.formatted(.dateTime.day()))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(width: 30, height: 30)
+                        .overlay { Circle().strokeBorder(today ? Color.accentColor : .clear, lineWidth: 1).padding(-3) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(date.formatted(date: .complete, time: .omitted)), \(complete ? "Trained" : "No workout")")
                 }
             }
-
-            // Second row: Checkmarks
-            HStack(spacing: 0) {
-                ForEach(0..<7) { index in
-                    let shouldFill = hasExerciseForDay(dayIndex: index)
-                    let showsFill = animateSymbols && shouldFill
-                    Image(systemName: showsFill ? "checkmark.rectangle.portrait.fill" : "checkmark.rectangle.portrait")
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.accentColor)
-                        .frame(maxWidth: .infinity)
-                        .contentTransition(.symbolEffect(.replace))
-                        .animation(.spring(response: 0.4, dampingFraction: 0.7), value: showsFill)
-                }
-            }
         }
-        .padding(.vertical, 32)
-        .padding(.horizontal, 32)
-        .glassEffect(.clear.tint(.accentColor.opacity(0.08)), in: .rect(
-            corners: .concentric(minimum: 24),
-            isUniform: true
-        ))
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .preference(key: CardHeightsKey.self,
-                                value: geo.size.height)
-            }
-        )
-        .onAppear {
-            triggerIconAnimation()
-        }
-        .onReceive(exerciseService.$exercises) { _ in
-            triggerIconAnimation()
-        }
+        .padding(16)
+        .homeHardwarePanel(cornerRadius: FormLayoutMetrics.heroCornerRadius)
     }
 
-    private func getWeekdayName(for index: Int) -> String {
-        guard let dayDate = calendar.date(byAdding: .day, value: index, to: weekStartDate) else { return "" }
-        return weekdayFormatter.string(from: dayDate)
-    }
-
-    private func isCurrentDay(dayIndex: Int) -> Bool {
-        let today = Date()
-        guard let targetDate = calendar.date(byAdding: .day, value: dayIndex, to: weekStartDate) else {
-            return false
+    private func weekButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        return calendar.isDate(today, inSameDayAs: targetDate)
-    }
-
-    private func hasExerciseForDay(dayIndex: Int) -> Bool {
-        guard let targetDate = calendar.date(byAdding: .day, value: dayIndex, to: weekStartDate) else {
-            return false
-        }
-
-        let targetDayStart = calendar.startOfDay(for: targetDate)
-        let exerciseDays = Set(exerciseService.exercises.map { calendar.startOfDay(for: $0.date) })
-        return exerciseDays.contains(targetDayStart)
-    }
-
-    private func triggerIconAnimation() {
-        animateSymbols = false
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
-            animateSymbols = true
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }
 
-private struct CardHeightsKey: PreferenceKey {
-    static var defaultValue: CGFloat = 100.0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
+#Preview { WeeklyProgressView() }

@@ -166,7 +166,7 @@ class ExerciseService: ObservableObject {
         if exerciseName.isEmpty {
             return predictNextWorkout()
         } else {
-            return matchWorkout(exerciseName: exerciseName).map { $0.name }
+            return matchingWorkoutNames(exerciseName: exerciseName)
         }
     }
 
@@ -200,8 +200,9 @@ class ExerciseService: ObservableObject {
             .map { $0.key } // map to exercise name
 
         if res.count < 10 {
-            let predictionSet = Set(res.map { $0.lowercased() })
-            return res + exerciseNamesFromCSV.filter { !predictionSet.contains($0.lowercased()) }
+            var seenNames = Set<String>()
+            return (res + exercises.filter { $0.type == .strength }.map(\.name) + exerciseNamesFromCSV)
+                .filter { seenNames.insert($0.lowercased()).inserted }
         }
         return res
     }
@@ -219,29 +220,24 @@ class ExerciseService: ObservableObject {
         exercises = fetchWorkouts()
     }
 
-    private func matchWorkout(exerciseName: String) -> [Exercise] {
-        let existingWorkoutMatch = exercises.filter { $0.name.lowercased().contains(exerciseName.lowercased())}
-            .reduce((uniqueWorkoutNames: Set<String>(), list: [Exercise]())) { partialResult, exercise in
-                if partialResult.uniqueWorkoutNames.contains(exercise.name) {
-                    return partialResult
-                }
-                var uniqueNames = partialResult.uniqueWorkoutNames
-                var list = partialResult.list
-                list.append(exercise)
-                uniqueNames.insert(exercise.name)
-                return (uniqueNames, list)
-            }
-            .list
-        if existingWorkoutMatch.count == 1 && exerciseName == existingWorkoutMatch.first?.name {
-            // no need to provide suggestions for the exact match
-            return []
+    private func matchingWorkoutNames(exerciseName: String) -> [String] {
+        let normalizedQuery = exerciseName.lowercased()
+        var seenNames = Set<String>()
+        var existingMatches: [String] = []
+
+        for exercise in exercises where exercise.name.lowercased().contains(normalizedQuery) {
+            let normalizedName = exercise.name.lowercased()
+            guard seenNames.insert(normalizedName).inserted else { continue }
+            existingMatches.append(exercise.name)
         }
 
-        let stockWorkoutMatch = exerciseNamesFromCSV.filter { $0.lowercased().contains(exerciseName.lowercased()) }.map {
-            Exercise(name: $0, type: .strength)
+        var matches = existingMatches
+        for stockName in exerciseNamesFromCSV where stockName.lowercased().contains(normalizedQuery) {
+            guard seenNames.insert(stockName.lowercased()).inserted else { continue }
+            matches.append(stockName)
         }
 
-        return existingWorkoutMatch + stockWorkoutMatch
+        return matches
     }
 
     private func fetchWorkouts() -> [Exercise] {
@@ -270,6 +266,60 @@ private extension ExerciseService {
         if launchArguments.contains("UI_TEST_SEED_WORKOUT_DURATION_GROUPS") {
             seedWorkoutDurationGroupsUITestData()
         }
+
+        if launchArguments.contains("UI_TEST_SEED_DESIGN_AUDIT") {
+            seedDesignAuditData()
+        }
+    }
+
+    /// A repeatable, debug-only history for visual review and interaction tests.
+    /// Only reached through an explicit UI_TEST_RESET launch on the simulator.
+    func seedDesignAuditData() {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let history: [(day: Int, minute: Int, name: String, weights: [Double], reps: [Int])] = [
+            (0, 8 * 60 + 48, "Bench Press", [135, 155, 155, 145], [10, 8, 8, 10]),
+            (0, 8 * 60 + 28, "Incline Dumbbell Press", [42.5, 45, 45], [12, 10, 10]),
+            (0, 8 * 60 + 10, "Pull Up", [0, 0, 0], [8, 8, 6]),
+            (-1, 18 * 60 + 35, "Romanian Deadlift", [135, 155, 175], [10, 10, 8]),
+            (-1, 18 * 60 + 15, "Bulgarian Split Squat — Dumbbells", [30, 35, 35], [12, 10, 10]),
+            (-1, 8 * 60 + 20, "Push Up", [0, 0, 0], [20, 18, 15]),
+            (-3, 8 * 60 + 45, "Bench Press", [135, 145, 150], [10, 8, 8]),
+            (-3, 8 * 60 + 20, "Cable Row", [100, 110, 110], [12, 10, 10]),
+            (-5, 9 * 60 + 25, "Back Squat", [135, 185, 205, 205], [10, 8, 6, 6]),
+            (-5, 9 * 60 + 5, "Standing Calf Raise", [90, 90, 90], [15, 15, 15]),
+            (-7, 8 * 60 + 45, "Bench Press", [125, 135, 145], [10, 10, 8]),
+            (-10, 8 * 60 + 45, "Bench Press", [115, 125, 135], [12, 10, 8]),
+            (-14, 8 * 60 + 45, "Bench Press", [115, 125, 125], [10, 10, 8]),
+            (-21, 8 * 60 + 45, "Bench Press", [95, 115, 115], [12, 10, 10]),
+            (-28, 8 * 60 + 45, "Bench Press", [95, 105, 115], [12, 10, 8]),
+        ]
+        for item in history {
+            let day = calendar.date(byAdding: .day, value: item.day, to: today)!
+            let end = day.addingTimeInterval(TimeInterval(item.minute * 60))
+            let records = zip(item.weights, item.reps).map {
+                StrengthSetRecord(weightInLbs: $0.0, reps: $0.1)
+            }
+            let exercise = Exercise(
+                date: end,
+                startedAt: end.addingTimeInterval(-12 * 60),
+                name: item.name,
+                type: .strength,
+                strengthSets: records
+            )
+            modelContext.insert(exercise)
+        }
+        let runEnd = calendar.date(byAdding: .day, value: -8, to: today)!.addingTimeInterval(8 * 3600)
+        modelContext.insert(Exercise(
+            date: runEnd,
+            startedAt: runEnd.addingTimeInterval(-29 * 60),
+            name: "Morning Run",
+            type: .cardio,
+            distanceInMiles: 3.2,
+            durationInSeconds: 29 * 60,
+            averageHeartRate: 142
+        ))
+        try? modelContext.save()
     }
 
     func resetAllDataForUITests() {

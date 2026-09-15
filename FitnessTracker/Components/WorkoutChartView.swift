@@ -1,150 +1,109 @@
-//
-//  WorkoutChartView.swift
-//  FitnessTracker
-//
-//  Created by Oskar Zhang on 10/1/24.
-//
-
 import SwiftUI
-import SwiftData
 import Charts
 
 struct WorkoutChartView: View {
-
-    @State private var zoomScale: CGFloat = 1.0
-
-    @State private var dateRange: ClosedRange<Date>
-
-    private var exercises: [Exercise]
+    private enum HistoryRange: String, CaseIterable, Identifiable {
+        case month = "1M", quarter = "3M", all = "All"
+        var id: String { rawValue }
+    }
+    @ObservedObject private var exerciseService: ExerciseService
+    @State private var range = HistoryRange.month
+    private let exerciseName: String
 
     init(_ exerciseName: String) {
-        let endDate = Date()
-        let startDate = Calendar.current.date(byAdding: .day, value: -30, to: endDate)!
-        _dateRange = State(initialValue: startDate...endDate)
-        @Injected var service: ExerciseService
-        exercises = service.exercises.filter { $0.name != exerciseName }
+        self.exerciseName = exerciseName
+        self.exerciseService = Container.shared.resolve(ExerciseService.self)
     }
+
+    private var history: [Exercise] {
+        exerciseService.exercises.filter { $0.name == exerciseName && $0.type == .strength && !$0.orderedStrengthSets.isEmpty }.sorted { $0.date < $1.date }
+    }
+
+    private var dateRange: ClosedRange<Date> {
+        let end = Calendar.current.startOfDay(for: Date()).addingTimeInterval(24 * 3600)
+        let days = range == .quarter ? 90 : 30
+        let start = range == .all
+            ? (history.first?.date ?? end.addingTimeInterval(-30 * 86400)).addingTimeInterval(-86400)
+            : Calendar.current.date(byAdding: .day, value: -days, to: end)!
+        return min(start, end.addingTimeInterval(-86400))...end
+    }
+
+    private var visibleHistory: [Exercise] { history.filter { dateRange.contains($0.date) } }
 
     var body: some View {
-        if exercises.count <= 1 {
-            // show empty state
-            Color.accentColor
-                .opacity(0.1)
-                .cornerRadius(16)
-                .overlay {
-                    Text("This chart will show up when you log another exercise")
-                        .padding()
+        VStack(alignment: .leading, spacing: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text("Progress").font(.headline)
+                    Spacer()
+                    rangePicker.frame(width: 170)
                 }
-        } else {
-            chartView
-        }
-    }
-
-    @ViewBuilder
-    var chartView: some View {
-        VStack {
-            Chart {
-                ForEach(exercises, id: \.date) { exercise in
-                  if case .strength = exercise.type {
-                        LineMark(
-                            x: .value("Date", exercise.date),
-                            y: .value("Weight", exercise.maxWeight)
-                        )
-                        .foregroundStyle(Color.accentColor)
-                        PointMark(
-                            x: .value("Date", exercise.date),
-                            y: .value("Weight", exercise.maxWeight)
-                        )
-                        .foregroundStyle(Color.accentColor)
-                    }
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Progress").font(.headline)
+                    rangePicker
                 }
             }
-            .chartXAxis {
-                AxisMarks(preset: .automatic, values: .stride(by: .day, count: strideDayCount)) { value in
-                    if let date = value.as(Date.self), shouldShowLabel(for: date) {
-                        AxisGridLine()
-                        AxisTick()
-                        AxisValueLabel(formatDate(date))
+            if history.count < 2 {
+                VStack(spacing: 10) {
+                    Image(systemName: "chart.line.uptrend.xyaxis")
+                        .font(.title2)
+                        .foregroundStyle(Color.accentColor)
+                    Text("Your progress starts here").font(.subheadline.bold())
+                    Text("Log \(exerciseName) again to compare sessions.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+                .accessibilityIdentifier("workoutDetail.chartEmptyState")
+            } else if visibleHistory.isEmpty {
+                Text("No sessions in this period. Choose All to see your history.")
+                    .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 30)
+            } else {
+                HStack {
+                    Text("Top weight per session")
+                    Spacer()
+                    Text("lb")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                Chart(visibleHistory, id: \.id) { exercise in
+                    AreaMark(x: .value("Date", exercise.date), y: .value("Weight", exercise.maxWeight))
+                        .foregroundStyle(LinearGradient(colors: [Color.accentColor.opacity(0.16), .clear], startPoint: .top, endPoint: .bottom))
+                    LineMark(x: .value("Date", exercise.date), y: .value("Weight", exercise.maxWeight))
+                        .foregroundStyle(Color.accentColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    PointMark(x: .value("Date", exercise.date), y: .value("Weight", exercise.maxWeight))
+                        .foregroundStyle(Color.accentColor).symbolSize(32)
+                        .accessibilityLabel(exercise.date.formatted(date: .abbreviated, time: .omitted))
+                        .accessibilityValue("\(exercise.maxWeight.workoutWeightText) pounds")
+                }
+                .chartXScale(domain: dateRange)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.1))
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
                     }
                 }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
+                        AxisValueLabel()
+                    }
+                }
+                .frame(height: 180)
+                .accessibilityIdentifier("workoutDetail.progressChart")
             }
-            .chartXScale(domain: dateRange)
-            .gesture(
-                MagnificationGesture()
-                    .onChanged { value in
-                        let scale = value / zoomScale
-                        updateDateRange(scale: scale)
-                        zoomScale = value
-                    }
-                    .onEnded { _ in
-                        zoomScale = 1.0
-                    }
-            )
-
-            Text("Pinch to zoom on the chart")
-                .font(.caption)
-                .foregroundColor(.secondary)
         }
-    }
-    
-    private func updateDateRange(scale: CGFloat) {
-        let currentEndDate = dateRange.upperBound
-        let currentStartDate = dateRange.lowerBound
-        let currentInterval = currentEndDate.timeIntervalSince(currentStartDate)
-
-        let newInterval = currentInterval / scale
-        let newStartDate = currentEndDate.addingTimeInterval(-newInterval)
-
-        // Ensure we don't zoom out beyond 365 days
-        let maxStartDate = Calendar.current.date(byAdding: .day, value: -365, to: currentEndDate)!
-        let clampedStartDate = max(newStartDate, maxStartDate)
-
-        dateRange = clampedStartDate...currentEndDate
+        .padding(18)
+        .homeHardwarePanel(cornerRadius: FormLayoutMetrics.heroCornerRadius)
     }
 
-    private var strideDayCount: Int {
-        let dayCount = Calendar.current.dateComponents([.day], from: dateRange.lowerBound, to: dateRange.upperBound).day ?? 0
-        if dayCount <= 7 { return 1 }
-        if dayCount <= 30 { return 7 }
-        if dayCount <= 90 { return 14 }
-        return 30
-    }
-
-    private func shouldShowLabel(for date: Date) -> Bool {
-        let dayCount = Calendar.current.dateComponents([.day], from: dateRange.lowerBound, to: dateRange.upperBound).day ?? 0
-        let calendar = Calendar.current
-
-        // Only show labels for dates with exercises
-        guard exercises.contains(where: { calendar.isDate($0.date, inSameDayAs: date) }) else {
-            return false
+    private var rangePicker: some View {
+        Picker("History range", selection: $range) {
+            ForEach(HistoryRange.allCases) { range in Text(range.rawValue).tag(range) }
         }
-
-        if dayCount <= 7 { return true }
-        if dayCount <= 30 { return calendar.component(.day, from: date) % 7 == 0 }
-        if dayCount <= 90 { return calendar.component(.day, from: date) % 14 == 0 }
-        return calendar.component(.day, from: date) == 1 // First day of the month
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("workoutDetail.historyRange")
     }
-
-    private func formatDate(_ date: Date) -> String {
-        let dayCount = Calendar.current.dateComponents([.day], from: dateRange.lowerBound, to: dateRange.upperBound).day ?? 0
-        let formatter = DateFormatter()
-
-        if dayCount <= 7 {
-            formatter.dateFormat = "MMM d"
-        } else if dayCount <= 90 {
-            formatter.dateFormat = "MMM d"
-        } else {
-            formatter.dateFormat = "MMM"
-        }
-
-        return formatter.string(from: date)
-    }
-
-    private static func exercisesFilteredByName(_ exerciseName: String) -> Predicate<Exercise> {
-        return #Predicate<Exercise> { $0.name == exerciseName}
-    }
-}
-
-#Preview {
-    WorkoutChartView("Bench Press")
 }

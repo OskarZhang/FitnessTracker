@@ -15,11 +15,10 @@ class SearchContext: ObservableObject {
 }
 
 struct ExercisesListView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var exerciseService: ExerciseService = Container.shared.resolve(ExerciseService.self)
     @StateObject private var healthKitManager: HealthKitManager = Container.shared.resolve(HealthKitManager.self)
     
-    @Environment(\.colorScheme) var colorScheme
-
     @State private var isAddingWorkout = false
     @State private var isShowingSettings = false
     @State private var hasAutoRestoredPendingSession = false
@@ -32,39 +31,60 @@ struct ExercisesListView: View {
     var body: some View {
         NavigationStack(path: $navigationPath) {
             ZStack {
-                VStack {
+                SkeuomorphicScreenBackground()
+
+                VStack(spacing: 0) {
                     if exerciseService.exercises.isEmpty {
-                        EmptyExercisesStateView()
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                HomeInstrumentHeader {
+                                    isShowingSettings = true
+                                }
+                                    .padding(.horizontal, FormLayoutMetrics.screenMargin)
+                                    .padding(.top, 10)
+
+                                EmptyExercisesStateView {
+                                    SetLoggingSessionStore.clearRestoreRequest()
+                                    isAddingWorkout = true
+                                }
+                            }
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollIndicators(.hidden)
                     } else {
                         List {
                             Section {
-                                Text("GTFG")
-                                    .multilineTextAlignment(.center)
-                                    .font(.system(size: 44))
-                                    .fontWeight(.heavy)
-                                    .frame(maxWidth: .infinity)
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding()
+                                HomeInstrumentHeader {
+                                    isShowingSettings = true
+                                }
+                                    .padding(.horizontal, FormLayoutMetrics.screenMargin)
+                                    .padding(.top, 10)
+
                                 WeeklyProgressView()
-                                    .padding(.vertical)
+                                    .padding(.top, 12)
+                                    .padding(.bottom, 16)
                             }
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             ForEach(groupedExercises) { group in
                                 Section(header:
-                                    Text(group.date.customFormatted)
-                                    .foregroundStyle(Color.accentColor)
+                                    HomeWorkoutDayHeader(title: group.date.customFormatted)
                                 ) {
                                     ForEach(group.workouts) { workout in
                                         WorkoutDurationHeaderView(workout: workout)
 
                                         ForEach(workout.exercises) { exercise in
-                                            NavigationLink(value: NavigationTarget.workoutDetail(exercise.id)) {
-                                                WorkoutRowView(exercise: exercise)
-                                            }
-                                            .accessibilityIdentifier("home.workoutRow.\(exercise.name)")
-                                            .navigationLinkIndicatorVisibility(.hidden)
+                                            HomeWorkoutNavigationLink(exercise: exercise)
+                                            .listRowInsets(
+                                                EdgeInsets(
+                                                    top: 5,
+                                                    leading: 0,
+                                                    bottom: 7,
+                                                    trailing: 0
+                                                )
+                                            )
+                                            .listRowBackground(Color.clear)
                                             .listRowSeparator(.hidden)
                                         }
                                         .onDelete { offsets in
@@ -73,48 +93,26 @@ struct ExercisesListView: View {
                                     }
                                 }
                                 .listRowBackground(Color.clear)
+                                .listSectionMargins(.horizontal, FormLayoutMetrics.screenMargin)
                             }
                         }
                         .listStyle(.grouped)
+                        .listSectionSpacing(8)
+                        .contentMargins(.top, 0, for: .scrollContent)
+                        .scrollContentBackground(.hidden)
+                        .background(Color.clear)
                     }
                 }
-                .tint(.accentColor)
-                VStack {
-                    Spacer()
-                    HStack(spacing: 0) {
-                        Spacer()
-                        AddExerciseButton(isAddingWorkout: $isAddingWorkout)
-                            .padding(.bottom, exerciseService.exercises.isEmpty ? 34 : 0)
-                            .overlay(alignment: .leading) {
-                                if exerciseService.exercises.isEmpty {
-                                    EmptyStateAddHintView(screenWidth: UIScreen.main.bounds.width)
-                                        .offset(
-                                            x: -(min(max(UIScreen.main.bounds.width * 0.46, 164), 206)),
-                                            y: -80
-                                        )
-                                }
-                            }
-                    }
+                .tint(HomeFormHardware.accent)
+            }
+            .toolbarVisibility(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                HStack {
+                    Spacer(minLength: 0)
+                    AddExerciseButton(isAddingWorkout: $isAddingWorkout)
                 }
-                VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            isShowingSettings = true
-                        } label: {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                                .padding(10)
-                                .background(Color(.systemBackground).opacity(0.9), in: Circle())
-                        }
-                        .accessibilityLabel("Settings")
-                        .accessibilityIdentifier("home.settingsButton")
-                        .padding(.trailing, 16)
-                        .padding(.top, 8)
-                    }
-                    Spacer()
-                }
+                .padding(.horizontal, FormLayoutMetrics.screenMargin)
+                .frame(height: 84)
             }
             .navigationDestination(for: NavigationTarget.self) { target in
                 switch target {
@@ -125,7 +123,7 @@ struct ExercisesListView: View {
                         Text("Workout not found")
                     }
                 case let .workoutEdit(id):
-                    if let exercise = exercise(withID: id) {
+                    if let exercise = exercise(withID: id), exercise.type == .strength {
                         SetLoggingView(
                             viewModel: SetLoggingViewModel(
                                 mode: .edit(exercise: exercise),
@@ -133,22 +131,25 @@ struct ExercisesListView: View {
                                 healthKitManager: healthKitManager
                             )
                         )
+                    } else if let exercise = exercise(withID: id) {
+                        WorkoutDetailView(exercise: exercise)
                     } else {
                         Text("Workout not found")
                     }
                 }
             }
         }
-        .toolbarVisibility(.hidden, for: .navigationBar)
         .sheet(isPresented: $isAddingWorkout) {
             AddWorkoutView(
                 isPresented: $isAddingWorkout,
                 exerciseService: exerciseService,
                 healthKitManager: healthKitManager
             )
+            .dynamicTypeSize(dynamicTypeSize)
         }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView()
+                .dynamicTypeSize(dynamicTypeSize)
         }
         .onChange(of: exerciseService.exercises) { _, _ in
             fetchGroupedExercises()
@@ -220,6 +221,26 @@ struct ExercisesListView: View {
     }
 }
 
+/// Keep native list navigation and cancellation while making touch-down
+/// feedback explicit: value-based links do not forward it to ButtonStyle.
+private struct HomeWorkoutNavigationLink: View {
+    let exercise: Exercise
+    @State private var isPressed = false
+
+    var body: some View {
+        NavigationLink(value: NavigationTarget.workoutDetail(exercise.id)) {
+            WorkoutRowView(exercise: exercise)
+                .modifier(HomeWorkoutRowPressStyle(isPressed: isPressed))
+                .background {
+                    HomeWorkoutRowPressObserver { isPressed = $0 }
+                }
+        }
+        .accessibilityIdentifier("home.workoutRow.\(exercise.name)")
+        .navigationLinkIndicatorVisibility(.hidden)
+        .buttonStyle(.plain)
+    }
+}
+
 private enum NavigationTarget: Hashable {
     case workoutDetail(UUID)
     case workoutEdit(UUID)
@@ -268,95 +289,133 @@ private enum DeepLinkTarget {
 }
 
 private struct EmptyExercisesStateView: View {
+    let onAdd: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        VStack(spacing: 22) {
-            Spacer(minLength: 24)
+        VStack(spacing: 20) {
+                Image(systemName: "figure.strengthtraining.traditional")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(
+                        colorScheme == .dark
+                            ? HomeFormHardware.accent
+                            : Color.primary.opacity(0.86)
+                    )
+                .frame(width: 60, height: 60)
+                .background {
+                    Circle()
+                        .fill(HomeFormHardware.recessed(for: colorScheme))
+                }
+                .overlay {
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    HomeFormHardware.lowEdge(for: colorScheme),
+                                    HomeFormHardware.aluminumEdge(for: colorScheme),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                }
 
-            Text("No exercises found")
-                .font(.system(size: 16))
-                .foregroundStyle(Color.primary.opacity(0.42))
-                .accessibilityIdentifier("home.emptyStateText")
+            VStack(spacing: 5) {
+                Text("Start your first workout")
+                    .font(.title3.weight(.bold))
 
-            Spacer()
+                Text("Your recent exercises and progress will appear here.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("home.emptyStateText")
+            }
+            Button(action: onAdd) {
+                Text("Log your first workout")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+                .buttonStyle(WorkoutFormButtonStyle(kind: .accent))
+                .accessibilityIdentifier("home.emptyStateAddButton")
         }
-        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 34)
+        .padding(.horizontal, 24)
+        .homeHardwarePanel(cornerRadius: FormLayoutMetrics.heroCornerRadius)
+        .padding(.horizontal, FormLayoutMetrics.screenMargin)
+        .padding(.top, 28)
+        .padding(.bottom, 24)
     }
 }
 
-private struct EmptyStateAddHintView: View {
-    let screenWidth: CGFloat
-
-    private var fontSize: CGFloat {
-        min(max(screenWidth * 0.06, 18), 24)
-    }
-
-    private var arrowWidth: CGFloat {
-        fontSize * 2.1
-    }
-
-    private var arrowHeight: CGFloat {
-        fontSize * 1.6
-    }
+private struct HomeInstrumentHeader: View {
+    let onSettings: () -> Void
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            Text("Tap + to begin")
-                .font(.custom("Noteworthy-Bold", size: fontSize))
-                .foregroundStyle(Color.accentColor.opacity(0.95))
-                .rotationEffect(.degrees(-4))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .fixedSize(horizontal: true, vertical: false)
-                .offset(y: 2)
-
-            ScribbleArrow()
-                .stroke(
-                    Color.accentColor,
-                    style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round)
-                )
-                .frame(width: arrowWidth, height: arrowHeight)
-                .offset(y: 7)
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Workout Log")
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.primary)
+                Text(Date().formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(action: onSettings) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 19, weight: .semibold))
+                    .frame(width: 48, height: 48)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(SkeuomorphicButtonStyle(kind: .circular))
+            .accessibilityLabel("Settings")
+            .accessibilityIdentifier("home.settingsButton")
         }
-        .accessibilityHidden(true)
+        .padding(.vertical, 8)
+    }
+}
+
+private struct HomeWorkoutDayHeader: View {
+    let title: String
+    var body: some View {
+        Text(title)
+            .font(.title3.bold())
+            .foregroundStyle(Color(uiColor: .label))
+            .textCase(nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 2)
     }
 }
 
 private struct WorkoutDurationHeaderView: View {
     let workout: ExerciseWorkoutGroup
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "clock")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11, weight: .bold))
 
-            Text("Workout duration · \(workout.duration.formattedWorkoutDuration)")
+            Text("\(workout.duration.formattedWorkoutDuration) · \(workout.exercises.count) \(workout.exercises.count == 1 ? "exercise" : "exercises")")
                 .font(.caption.weight(.semibold))
+                .monospacedDigit()
         }
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 12)
+        .foregroundStyle(.secondary)
         .padding(.vertical, 6)
-        .background(Color.accentColor.opacity(0.14), in: Capsule())
         .accessibilityIdentifier("home.workoutDuration.\(workout.id)")
-        .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 2, trailing: 20))
+        .listRowInsets(
+            EdgeInsets(
+                top: 12,
+                leading: 0,
+                bottom: 2,
+                trailing: 0
+            )
+        )
+        .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
-    }
-}
-
-private struct ScribbleArrow: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-
-        let start = CGPoint(x: rect.minX + 2, y: rect.midY - 8)
-        let tip = CGPoint(x: rect.maxX - 16, y: rect.midY + 8)
-        path.move(to: start)
-        path.addLine(to: tip)
-
-        path.move(to: tip)
-        path.addLine(to: CGPoint(x: tip.x - 14, y: tip.y - 2))
-        path.move(to: tip)
-        path.addLine(to: CGPoint(x: tip.x - 8, y: tip.y - 14))
-
-        return path
     }
 }
 

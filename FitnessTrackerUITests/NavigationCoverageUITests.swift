@@ -29,6 +29,11 @@ final class NavigationCoverageUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["setLogging.endTimePicker"].exists)
         tapWhenInteractable(addSetControl)
 
+        app.buttons["setLogging.repField.0"].tap()
+        app.buttons["10 reps"].tap()
+        app.buttons["setLogging.dismissEditorButton"].tap()
+        app.descendants(matching: .any)["setLogging.completeSetButton.0"].tap()
+
         let saveControl = app.descendants(matching: .any)["setLogging.saveButton"]
         XCTAssertTrue(saveControl.waitForExistence(timeout: 8))
         tapWhenInteractable(saveControl)
