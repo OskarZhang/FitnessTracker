@@ -2,20 +2,23 @@
 
 Co-written by Claude, GPT and me.
 
-![FitnessTracker's latest design: workout history, weight plate logging, Dynamic Island, and Lock Screen Live Activity](docs/images/latest-design.png)
+[![FitnessTracker in light mode. Check bench press history, drag plates onto the stack, log eight reps, and start a rest timer.](docs/media/fitness-tracker.webp)](docs/media/fitness-tracker.mp4)
+
+**[Download the demo with sound](https://github.com/OskarZhang/FitnessTracker/raw/refs/heads/main/docs/media/fitness-tracker.mp4)** · 32 seconds · MP4 · 7.9 MB
+
+*Recorded in the app on an iPhone Duo simulator using sample workout history.*
 
 ## What it does
 
-- **Log your sets.** Find an exercise, pick your weights, enter reps, and check off completed sets.
-- **Keep track of rest.** A live stopwatch shows your exercise and completed sets in Dynamic Island and on the Lock Screen.
-- **See your progress.** Browse workout history, weekly training days, and exercise charts.
-- **Connect Apple Health.** Keep your workout history on your device and sync workouts with Health.
-
-*Actual app screenshots captured on an iPhone 17 Pro simulator. Sample workout history is used for the overview.*
+- **Look up your last lift.** Swipe through training weeks or open an exercise to see its sets and progress chart.
+- **Log a set.** Start with your previous weights and reps. Drag plates onto the stack, enter your reps, and tap the checkmark to highlight the set.
+- **Time your rest.** The stopwatch starts when you finish a set. Follow it on the Lock Screen or in the Dynamic Island.
+- **Switch between exercises.** Minimize a workout to start a superset, then pick up where you left off. Each exercise keeps its own sets and timer.
+- **Connect Apple Health.** Keep your history on your device and optionally sync workouts with Health.
 
 <details>
-<summary>Earlier screen recording</summary>
+<summary>Earlier designs</summary>
 
-![Earlier FitnessTracker screen recording](https://github.com/user-attachments/assets/02fecd35-a923-4781-8ae1-f79aaa97dc29)
+[iPhone 17 Pro screenshots](docs/images/latest-design.png) · [Earlier screen recording](https://github.com/user-attachments/assets/02fecd35-a923-4781-8ae1-f79aaa97dc29)
 
 </details>
