@@ -6,7 +6,7 @@ Co-written by Claude, GPT and me.
 
 **[Download the narrated demo](https://github.com/OskarZhang/FitnessTracker/raw/refs/heads/main/docs/media/fitness-tracker.mp4)** · 32 seconds · MP4 · Optional English captions
 
-*Recorded in the app on an iPhone Duo simulator with sample workouts. The MP4 features an AI voice generated with Kokoro.*
+*Recorded in the app on an iPhone Duo simulator with sample workouts. The narration is AI-generated using OpenAI’s Cedar voice.*
 
 ## What it does
 
