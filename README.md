@@ -2,11 +2,11 @@
 
 Co-written by Claude, GPT and me.
 
-[![FitnessTracker in light mode. Check bench press history, drag plates onto the stack, log eight reps, and start a rest timer.](docs/media/fitness-tracker.webp)](docs/media/fitness-tracker.mp4)
+[![FitnessTracker in light mode. Check bench press history, drag plates onto the stack, log eight reps, and start a rest timer.](docs/media/fitness-tracker.webp)](https://github.com/OskarZhang/FitnessTracker/raw/refs/heads/main/docs/media/fitness-tracker.mp4)
 
-**[Download the demo with sound](https://github.com/OskarZhang/FitnessTracker/raw/refs/heads/main/docs/media/fitness-tracker.mp4)** · 32 seconds · MP4 · 7.9 MB
+**[Download the narrated demo](https://github.com/OskarZhang/FitnessTracker/raw/refs/heads/main/docs/media/fitness-tracker.mp4)** · 32 seconds · MP4 · Optional English captions
 
-*Recorded in the app on an iPhone Duo simulator using sample workout history.*
+*Recorded in the app on an iPhone Duo simulator with sample workouts. The MP4 features an AI voice generated with Kokoro.*
 
 ## What it does
 
