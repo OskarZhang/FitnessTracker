@@ -6,7 +6,7 @@ final class BackgroundSyncManager {
     static let taskIdentifier = "com.oz.fitness.FitnessTracker.healthkitSync"
 
     private static let minimumInterval: TimeInterval = 20 * 60
-    private static let lastExportedDateKey = "healthKitLastExportedDate"
+    @MainActor weak var exerciseService: ExerciseService?
 
     private init() {}
 
@@ -16,60 +16,39 @@ final class BackgroundSyncManager {
         }
     }
 
+    @MainActor
     func schedule() {
+        guard let exerciseService else { return }
         let request = BGAppRefreshTaskRequest(identifier: Self.taskIdentifier)
-        request.earliestBeginDate = nextEligibleDate()
+        request.earliestBeginDate = nextEligibleDate(for: exerciseService)
         try? BGTaskScheduler.shared.submit(request)
     }
 
     private func handle(task: BGAppRefreshTask?) {
         guard let task else { return }
-        schedule()
-
-        task.expirationHandler = {
-            task.setTaskCompleted(success: false)
-        }
-
-        Task {
+        let sync = Task {
             let success = await performSyncIfNeeded()
-            task.setTaskCompleted(success: success)
+            task.setTaskCompleted(success: success && !Task.isCancelled)
         }
+        task.expirationHandler = { sync.cancel() }
     }
 
     @MainActor
     private func performSyncIfNeeded() async -> Bool {
-        let exerciseService: ExerciseService = Container.shared.resolve(ExerciseService.self)
+        guard let exerciseService else { return false }
+        schedule()
         let healthKitManager: HealthKitManager = Container.shared.resolve(HealthKitManager.self)
 
-        guard healthKitManager.isAvailable else { return false }
-
-        healthKitManager.refreshAuthorizationStatus()
-        guard healthKitManager.workoutAuthorizationStatus == .sharingAuthorized else {
-            return false
-        }
-
-        guard let latestExercise = exerciseService.exercises.first else { return false }
-        let elapsed = Date().timeIntervalSince(latestExercise.date)
-        guard elapsed >= Self.minimumInterval else { return false }
-
-        if let lastExportedDate = UserDefaults.standard.object(forKey: Self.lastExportedDateKey) as? Date,
-           lastExportedDate >= latestExercise.date {
-            return false
-        }
-
-        guard let latestDay = exerciseService.groupedWorkouts().first else { return false }
-
         do {
-            try await healthKitManager.writeStrengthWorkout(exercises: latestDay.exercises)
-            UserDefaults.standard.set(Date(), forKey: Self.lastExportedDateKey)
+            _ = try await healthKitManager.exportLatestWorkout(from: exerciseService, minimumAge: Self.minimumInterval)
             return true
         } catch {
             return false
         }
     }
 
-    private func nextEligibleDate() -> Date? {
-        let exerciseService: ExerciseService = Container.shared.resolve(ExerciseService.self)
+    @MainActor
+    private func nextEligibleDate(for exerciseService: ExerciseService) -> Date {
         guard let latestExercise = exerciseService.exercises.first else {
             return Date().addingTimeInterval(Self.minimumInterval)
         }

@@ -32,18 +32,21 @@ struct SettingsView: View {
                     .padding(.horizontal, FormLayoutMetrics.screenMargin)
                     .padding(.top, 14)
                     .padding(.bottom, 24)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
                 .scrollIndicators(.hidden)
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .accentColor(selectedAccent)
             .tint(selectedAccent)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         dismiss()
                     } label: {
-                        Text("Done")
+                        Label("Done", systemImage: "checkmark")
                     }
                     .accessibilityIdentifier("settings.doneButton")
                 }
@@ -52,20 +55,26 @@ struct SettingsView: View {
                 healthKitManager.refreshAuthorizationStatus()
             }
         }
+        .presentationSizing(.form)
     }
 
     private func appearancePanel(selectedAccent: Color) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
+            let labelLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 8))
+            labelLayout {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Accent color").font(.headline)
                     Text("Buttons, focus and highlights")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 0)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer(minLength: 0)
+                }
                 accentMenu(selectedAccent: selectedAccent)
             }
-            HStack(spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 12)], spacing: 12) {
                 ForEach(AppAccentColor.allCases) { accent in
                     Button {
                         appAccentColorID = accent.rawValue
@@ -89,6 +98,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.accent.\(accent.rawValue)")
                 }
             }
+            .frame(maxWidth: 268, alignment: .leading)
         }
         .padding(18)
         .homeHardwarePanel(cornerRadius: FormLayoutMetrics.heroCornerRadius)
@@ -130,14 +140,24 @@ struct SettingsView: View {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 12) {
                         healthLabel(selectedAccent: selectedAccent)
-                        HealthStatusLamp(status: healthKitStatusLabel, accent: healthStatusColor)
+                        HealthStatusBadge(status: healthKitStatusLabel, isConnected: isHealthKitAuthorized)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    HStack(spacing: 14) {
-                        healthLabel(selectedAccent: selectedAccent)
-                        Spacer(minLength: 6)
-                        HealthStatusLamp(status: healthKitStatusLabel, accent: healthStatusColor)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) {
+                            healthLabel(selectedAccent: selectedAccent)
+                            Spacer(minLength: 6)
+                            HealthStatusBadge(status: healthKitStatusLabel, isConnected: isHealthKitAuthorized)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            healthLabel(selectedAccent: selectedAccent)
+                            HealthStatusBadge(status: healthKitStatusLabel, isConnected: isHealthKitAuthorized)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -254,20 +274,6 @@ struct SettingsView: View {
         }
     }
 
-    private var healthStatusColor: Color {
-        guard healthKitManager.isAvailable else { return .secondary }
-        switch healthKitManager.workoutAuthorizationStatus {
-        case .sharingDenied:
-            return AppDesignColor.danger
-        case .notDetermined:
-            return AppDesignColor.warning
-        case .sharingAuthorized:
-            return AppDesignColor.success
-        @unknown default:
-            return .secondary
-        }
-    }
-
     private var healthKitStatusLabel: String {
         guard healthKitManager.isAvailable else { return "Unavailable" }
         switch healthKitManager.workoutAuthorizationStatus {
@@ -305,13 +311,19 @@ struct SettingsView: View {
         isExporting = true
         Task {
             defer { isExporting = false }
-            guard let latestDay = exerciseService.groupedWorkouts().first else {
-                statusMessage = "No workouts to export yet."
-                return
-            }
             do {
-                try await healthKitManager.writeStrengthWorkout(exercises: latestDay.exercises)
-                statusMessage = "Workout exported to Health."
+                switch try await healthKitManager.exportLatestWorkout(from: exerciseService) {
+                case .exported:
+                    statusMessage = "Workout exported to Health."
+                case .alreadyExported:
+                    statusMessage = "Your latest strength workout is already synced."
+                case .noWorkout:
+                    statusMessage = "No strength workouts to export yet."
+                case .tooRecent:
+                    statusMessage = "This workout hasn’t ended yet."
+                case .inProgress:
+                    statusMessage = "A workout is already syncing."
+                }
             } catch {
                 statusMessage = error.localizedDescription
             }
@@ -319,30 +331,26 @@ struct SettingsView: View {
     }
 }
 
-private struct HealthStatusLamp: View {
+private struct HealthStatusBadge: View {
     let status: String
-    let accent: Color
+    let isConnected: Bool
 
     var body: some View {
         HStack(spacing: 7) {
-            Circle()
-                .fill(accent)
-                .frame(width: 9, height: 9)
-                .overlay {
-                    Circle().strokeBorder(.white.opacity(0.42), lineWidth: 0.7)
-                }
-                .shadow(color: accent.opacity(0.48), radius: 3)
+            Image(systemName: isConnected ? "checkmark.circle.fill" : "circle")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
 
             Text(status)
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("settings.healthkitStatusLabel")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .skeuomorphicInset(cornerRadius: 999, accent: accent)
+        .skeuomorphicInset(cornerRadius: 999)
     }
 }
 

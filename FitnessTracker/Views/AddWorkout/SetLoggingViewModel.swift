@@ -3,8 +3,8 @@ import SwiftUI
 
 @MainActor
 protocol ExerciseServing: AnyObject {
-    func addExercise(_ exercise: Exercise)
-    func updateExercise(_ exercise: Exercise, sets: [StrengthSet], endedAt: Date)
+    func addExercise(_ exercise: Exercise) throws
+    func updateExercise(_ exercise: Exercise, sets: [StrengthSet], endedAt: Date) throws
     func getExerciseSuggestions(exerciseName: String) -> [String]
     func lastExerciseSession(matching name: String) -> Exercise?
 }
@@ -25,6 +25,8 @@ struct StrengthSetData: Identifiable, Codable {
     var restSeconds: Int?
     var rpe: Int?
     var isCompleted: Bool
+    // Draft only. Corrections can change which completion preceded a set.
+    var completedAt: Date?
 
     init(
         id: UUID = UUID(),
@@ -50,15 +52,10 @@ struct FocusIndex: Equatable, Hashable {
     static let initial = FocusIndex(setIndex: 0, type: .weight)
 
     func next() -> FocusIndex {
-        var nextsetIndex = setIndex
-        var nextType = type
-        if type == .rep {
-            nextsetIndex += 1
-            nextType = .weight
-        } else {
-            nextType = .rep
+        switch type {
+        case .weight: return FocusIndex(setIndex: setIndex, type: .rep)
+        case .rep: return FocusIndex(setIndex: setIndex + 1, type: .weight)
         }
-        return Self.init(setIndex: nextsetIndex, type: nextType)
     }
 }
 
@@ -67,126 +64,28 @@ enum SetLoggingMode {
     case edit(exercise: Exercise)
 }
 
-struct PendingStrengthSetData: Codable {
-    let id: UUID
-    var weightInLbs: Double
-    var reps: Int
-    var restSeconds: Int?
-    var rpe: Int?
-    var isCompleted: Bool
-}
-
-struct PendingSetLoggingSession: Codable {
-    let exerciseName: String
-    let sets: [PendingStrengthSetData]
-    let startedAt: Date?
-    let stopwatchStartedAt: Date?
-    // Legacy metadata retained for backward-compatible decoding.
-    let isNewExercise: Bool
-    // Legacy fields retained for backward-compatible decoding of old sessions.
-    let hasSeenNewExerciseOnboarding: Bool?
-    let showNewExerciseOnboarding: Bool?
-
-    init(
-        exerciseName: String,
-        sets: [PendingStrengthSetData],
-        startedAt: Date? = nil,
-        stopwatchStartedAt: Date? = nil,
-        isNewExercise: Bool,
-        hasSeenNewExerciseOnboarding: Bool? = nil,
-        showNewExerciseOnboarding: Bool? = nil
-    ) {
-        self.exerciseName = exerciseName
-        self.sets = sets
-        self.startedAt = startedAt
-        self.stopwatchStartedAt = stopwatchStartedAt
-        self.isNewExercise = isNewExercise
-        self.hasSeenNewExerciseOnboarding = hasSeenNewExerciseOnboarding
-        self.showNewExerciseOnboarding = showNewExerciseOnboarding
-    }
-}
-
 enum AISuggestionInsertionMode {
     case replace
     case append
 }
 
-enum AppProcessSession {
-    static let currentID = ProcessInfo.processInfo.globallyUniqueString
-}
-
-enum SetLoggingSessionStore {
-    private static let pendingSessionKey = "pendingSetLoggingSession"
-    private static let legacyRestoreOnNextLaunchKey = "pendingSetLoggingSession.restoreOnNextLaunch"
-    private static let restoreOwnerSessionIDKey = "pendingSetLoggingSession.restoreOwnerSessionID"
-    // Restore intent is owned by active add-session logging flow.
-    // Only SetLoggingView should request restore after persisting a pending add session.
-
-    private static var restoreOwnerSessionID: String? {
-        UserDefaults.standard.string(forKey: restoreOwnerSessionIDKey)
-    }
-
-    static func load() -> PendingSetLoggingSession? {
-        guard let data = UserDefaults.standard.data(forKey: pendingSessionKey) else {
-            return nil
-        }
-        return try? JSONDecoder().decode(PendingSetLoggingSession.self, from: data)
-    }
-
-    static func save(_ session: PendingSetLoggingSession) {
-        guard let data = try? JSONEncoder().encode(session) else { return }
-        UserDefaults.standard.set(data, forKey: pendingSessionKey)
-    }
-
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: pendingSessionKey)
-        clearRestoreRequest()
-    }
-
-    static var hasPendingSession: Bool {
-        load() != nil
-    }
-
-    static var shouldRestoreOnNextLaunch: Bool {
-        hasPendingSession
-            && (
-                restoreOwnerSessionID != nil
-                    || UserDefaults.standard.bool(forKey: legacyRestoreOnNextLaunchKey)
-            )
-    }
-
-    static func requestRestoreOnNextLaunch(ownerSessionID: String) {
-        guard hasPendingSession else { return }
-        UserDefaults.standard.set(ownerSessionID, forKey: restoreOwnerSessionIDKey)
-        UserDefaults.standard.removeObject(forKey: legacyRestoreOnNextLaunchKey)
-    }
-
-    static func clearRestoreRequest() {
-        UserDefaults.standard.removeObject(forKey: restoreOwnerSessionIDKey)
-        UserDefaults.standard.removeObject(forKey: legacyRestoreOnNextLaunchKey)
-    }
-
-    static func clearRestoreRequestIfOwned(by ownerSessionID: String) {
-        guard restoreOwnerSessionID == ownerSessionID else { return }
-        clearRestoreRequest()
-    }
-
-    static func consumeRestoreRequest() -> Bool {
-        guard shouldRestoreOnNextLaunch else { return false }
-        clearRestoreRequest()
-        return true
-    }
-}
-
 @MainActor
 class SetLoggingViewModel: ObservableObject {
+
+    let sessionID: UUID
+    @Published private(set) var isMinimized = false
+    @Published private var hasFinished = false
+
+    var canResume: Bool { isInAddMode && !hasFinished }
 
     @Published var editMode: NumberEditMode = .overwrite
 
     @Published var selectedExercise: String = ""
 
+    private var setsRevision = 0
     @Published var sets: [StrengthSetData] = [] {
         didSet {
+            setsRevision += 1
             persistPendingSessionIfNeeded()
         }
     }
@@ -204,7 +103,7 @@ class SetLoggingViewModel: ObservableObject {
     private let mode: SetLoggingMode
     private let exerciseService: any ExerciseServing
     private let healthKitManager: any HealthKitManaging
-    private var shouldPersistPendingSession = false
+    private let recommend: (Int, String) async throws -> SetRecommendation
     private var isNewExerciseSession = false
     private var startedAt: Date?
     @Published private(set) var stopwatchStartedAt: Date?
@@ -212,88 +111,128 @@ class SetLoggingViewModel: ObservableObject {
     init(
         mode: SetLoggingMode,
         exerciseService: any ExerciseServing,
-        healthKitManager: any HealthKitManaging
+        healthKitManager: any HealthKitManaging,
+        initiallyMinimized: Bool = false,
+        recommend: @escaping (Int, String) async throws -> SetRecommendation = { weight, exercise in
+            try await SuggestFullSetForExercise(
+                userWeight: weight,
+                userHeight: "5 foot 7",
+                workoutName: exercise
+            ).respond().content
+        }
     ) {
         self.mode = mode
+        self.recommend = recommend
         self.exerciseService = exerciseService
         self.healthKitManager = healthKitManager
 
         switch mode {
         case .add(let exerciseName, let pendingSession):
+            sessionID = pendingSession?.id ?? UUID()
+            isMinimized = initiallyMinimized
             selectedExercise = exerciseName
             workoutEndedAt = Date()
 
             if let pendingSession {
-                sets = pendingSession.sets.map { StrengthSetData(pendingData: $0) }
+                var restored = pendingSession.sets
                 startedAt = pendingSession.startedAt ?? Date()
                 stopwatchStartedAt = pendingSession.stopwatchStartedAt
+                // Older drafts only recorded the last stopwatch start.
+                if let stopwatchStartedAt, !restored.contains(where: { $0.completedAt != nil }),
+                   let last = restored.lastIndex(where: { $0.isCompleted }) {
+                    restored[last].completedAt = stopwatchStartedAt
+                }
+                // Initializing the wrapper bypasses the change observer. Loading a parked
+                // draft must not write a partial snapshot back to the minimized collection.
+                _sets = Published(initialValue: restored)
                 isNewExerciseSession = pendingSession.isNewExercise
-                shouldPersistPendingSession = true
             } else {
                 startedAt = Date()
                 let lastSession = exerciseService.lastExerciseSession(matching: exerciseName)
                 sets = lastSession?.orderedStrengthSets.map {
                     StrengthSetData(weightInLbs: $0.weightInLbs, reps: $0.reps)
                 } ?? []
-                let isNewExercise = lastSession?.orderedStrengthSets.isEmpty ?? true
-                isNewExerciseSession = isNewExercise
-                shouldPersistPendingSession = true
-                persistPendingSessionIfNeeded()
+                isNewExerciseSession = lastSession?.orderedStrengthSets.isEmpty ?? true
+            }
+            // Loading the parked collection is read-only. Only activation claims the restore slot.
+            if !isMinimized {
+                SetLoggingSessionStore.save(pendingSessionSnapshot)
             }
         case .edit(let exercise):
+            sessionID = UUID()
             selectedExercise = exercise.name
             workoutEndedAt = exercise.date
             sets = exercise.orderedStrengthSets.map {
-                StrengthSetData(weightInLbs: $0.weightInLbs, reps: $0.reps, isCompleted: true)
+                StrengthSetData(id: $0.id, weightInLbs: $0.weightInLbs, reps: $0.reps,
+                                restSeconds: $0.restSeconds, rpe: $0.rpe, isCompleted: true)
             }
-            shouldPersistPendingSession = false
         }
     }
 
-    func saveWorkout() {
-        guard hasCompletedAnySet else { return }
-        switch mode {
-        case .add:
-            let completedAt = Date()
-            let startedAt = startedAt ?? completedAt.addingTimeInterval(-Exercise.legacyStartedAtFallbackInterval)
-            stopStopwatch()
-            let exercise = Exercise(
-                date: completedAt,
-                startedAt: startedAt,
-                name: selectedExercise,
-                type: .strength,
-                strengthSets: sets
-                    .filter { $0.isCompleted && $0.reps > 0 }
-                    .map { set in
-                        StrengthSet(
-                            weightInLbs: set.weightInLbs,
-                            reps: set.reps,
-                            restSeconds: set.restSeconds,
-                            rpe: set.rpe
-                        )
-                }
-            )
-            exercise.startedAt = startedAt
-            exerciseService.addExercise(exercise)
-            shouldPersistPendingSession = false
-            SetLoggingSessionStore.clear()
-        case .edit(let exercise):
-            let updatedSets = sets
-                .filter { $0.isCompleted && $0.reps > 0 }
-                .map { set in
-                    StrengthSet(
-                        weightInLbs: set.weightInLbs,
-                        reps: set.reps,
-                        restSeconds: set.restSeconds,
-                        rpe: set.rpe
-                    )
+    func saveWorkout() -> Bool {
+        guard !hasFinished else { return false }
+        let completed = sets.filter { $0.isCompleted && $0.reps > 0 }.map {
+            StrengthSet(id: $0.id, weightInLbs: $0.weightInLbs, reps: $0.reps,
+                        restSeconds: $0.restSeconds, rpe: $0.rpe)
+        }
+        guard !completed.isEmpty else { return false }
+
+        do {
+            switch mode {
+            case .add:
+                let completedAt = Date()
+                let exercise = Exercise(
+                    date: completedAt,
+                    startedAt: startedAt ?? completedAt.addingTimeInterval(-Exercise.legacyStartedAtFallbackInterval),
+                    name: selectedExercise,
+                    type: .strength,
+                    strengthSets: completed
+                )
+                try exerciseService.addExercise(exercise)
+            case .edit(let exercise):
+                try exerciseService.updateExercise(exercise, sets: completed, endedAt: workoutEndedAt)
             }
-            exerciseService.updateExercise(exercise, sets: updatedSets, endedAt: workoutEndedAt)
+        } catch {
+            // Keep the draft, stopwatch, and editor intact for a retry.
+            return false
+        }
+
+        finishSession()
+        return true
+    }
+
+    func minimize() {
+        guard canResume, !isMinimized else { return }
+        loseFocus()
+        isMinimized = true
+        persistPendingSessionIfNeeded()
+        SetLoggingSessionStore.clearActive(ifOwnedBy: sessionID)
+    }
+
+    func resume() {
+        guard canResume else { return }
+        isMinimized = false
+        SetLoggingSessionStore.clearRestoreRequest()
+        // Write the destination before removing the parked copy. Only an
+        // explicit activation may replace another draft's active slot.
+        if SetLoggingSessionStore.save(pendingSessionSnapshot) {
+            SetLoggingSessionStore.removeMinimized(id: sessionID)
         }
     }
 
-    func getExerciseSuggestions(name: String) -> [String] {
-        return exerciseService.getExerciseSuggestions(exerciseName: name)
+    func discard() {
+        guard canResume else { return }
+        loseFocus()
+        finishSession()
+    }
+
+    private func finishSession() {
+        hasFinished = true
+        isGeneratingRecommendations = false
+        guard isInAddMode else { return }
+        stopStopwatch()
+        SetLoggingSessionStore.clearActive(ifOwnedBy: sessionID)
+        SetLoggingSessionStore.removeMinimized(id: sessionID)
     }
 
     var isInAddMode: Bool {
@@ -304,10 +243,7 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     var shouldShowEndTimeEditor: Bool {
-        if case .edit = mode {
-            return true
-        }
-        return false
+        !isInAddMode
     }
 
     var isEmptyStateForAIRecommendation: Bool {
@@ -322,29 +258,26 @@ class SetLoggingViewModel: ObservableObject {
         generateWeightAndSetSuggestion(insertionMode: .replace)
     }
 
-    func generateWeightAndSetSuggestion(insertionMode: AISuggestionInsertionMode) {
-        guard !isGeneratingRecommendations else { return }
+    @discardableResult
+    func generateWeightAndSetSuggestion(insertionMode: AISuggestionInsertionMode) -> Task<Void, Never>? {
+        guard !isGeneratingRecommendations, !hasFinished else { return nil }
+        let requestedRevision = setsRevision
         recommendationError = nil
         isGeneratingRecommendations = true
-        Task { [weak self] in
+        return Task { [weak self] in
             guard let self else { return }
+            defer { self.isGeneratingRecommendations = false }
             let userWeight = await self.resolveUserWeightInLbs()
-            let recommender = SuggestFullSetForExercise(
-                userWeight: userWeight,
-                userHeight: "5 foot 7",
-                workoutName: self.selectedExercise
-            )
-            guard let content = try? await recommender.respond().content else {
-                await MainActor.run {
-                    self.isGeneratingRecommendations = false
-                    self.recommendationError = "Recommendations aren't available right now. You can still add sets manually."
-                }
-                return
-            }
-
-            await MainActor.run {
+            guard !self.hasFinished else { return }
+            do {
+                let content = try await self.recommend(userWeight, self.selectedExercise)
+                guard !self.hasFinished else { return }
+                // A replacement only applies to the sets the user agreed to replace.
+                if insertionMode == .replace, self.setsRevision != requestedRevision { return }
                 self.applyRecommendation(content, insertionMode: insertionMode)
-                self.isGeneratingRecommendations = false
+            } catch {
+                guard !self.hasFinished else { return }
+                self.recommendationError = "Recommendations aren't available right now. You can still add sets manually."
             }
         }
     }
@@ -377,12 +310,13 @@ class SetLoggingViewModel: ObservableObject {
 
         switch insertionMode {
         case .replace:
-            sets = recommendedSets
+            currentFocusIndexState = nil
+            applySetChanges(recommendedSets)
         case .append:
             sets.append(contentsOf: recommendedSets)
         }
 
-        if currentFocusIndexState == nil, !sets.isEmpty {
+        if !isMinimized, currentFocusIndexState == nil, !sets.isEmpty {
             withAnimation {
                 currentFocusIndexState = .initial
             }
@@ -397,14 +331,54 @@ class SetLoggingViewModel: ObservableObject {
         return completedSetCount > 0
     }
 
-    func toggleSetCompletion(setIndex: Int) {
+    func toggleSetCompletion(setIndex: Int, at date: Date = .now) {
         guard sets.indices.contains(setIndex), sets[setIndex].reps > 0 else { return }
-        let isCompleted = sets[setIndex].isCompleted
         withAnimation {
-            sets[setIndex].isCompleted = !isCompleted
+            setCompletion(!sets[setIndex].isCompleted, index: setIndex, at: date)
         }
-        if !isCompleted && isInAddMode {
-            restartStopwatchAfterLoggedSet()
+    }
+
+    private func setCompletion(_ completed: Bool, index: Int, at date: Date) {
+        guard sets[index].isCompleted != completed else { return }
+        var updated = sets
+        updated[index].isCompleted = completed
+        if isInAddMode {
+            updated[index].completedAt = completed ? date : nil
+            updated[index].restSeconds = nil
+        }
+        applySetChanges(updated)
+    }
+
+    private func applySetChanges(_ updated: [StrengthSetData]) {
+        guard canResume else {
+            // Editing history must never measure time spent in the editor.
+            sets = updated
+            return
+        }
+        var revised = updated
+        // Rest is the stopwatch interval before this completion, even when
+        // the user checks cards out of order. Keep display order unchanged.
+        let timeline = revised.indices.compactMap { index in
+            revised[index].completedAt.map { (index: index, date: $0) }
+        }.sorted { $0.date < $1.date }
+        var previous: Date?
+        for (index, date) in timeline {
+            if let previous {
+                revised[index].restSeconds = Int(date.timeIntervalSince(previous))
+            } else if sets.compactMap(\.completedAt).contains(where: { $0 < date }) {
+                // The former first completion was removed. Otherwise keep
+                // any rest already recorded in a legacy draft.
+                revised[index].restSeconds = nil
+            }
+            previous = date
+        }
+        let wasRunning = isStopwatchRunning
+        stopwatchStartedAt = previous
+        sets = revised
+        if previous == nil && wasRunning {
+            stopStopwatch()
+        } else {
+            syncStopwatchActivity()
         }
     }
 
@@ -436,7 +410,7 @@ class SetLoggingViewModel: ObservableObject {
         }
     }
 
-    func onNumberPadReturn() {
+    func onNumberPadReturn(at date: Date = .now) {
         if let index = currentFocusIndexState?.setIndex,
            currentFocusIndexState?.type == .rep,
            sets[index].reps == 0 { return }
@@ -445,11 +419,7 @@ class SetLoggingViewModel: ObservableObject {
             if currentFocusIndexState?.type == .rep,
                let setIndex = currentFocusIndexState?.setIndex
             {
-                let wasCompleted = sets[setIndex].isCompleted
-                sets[setIndex].isCompleted = true
-                if !wasCompleted && isInAddMode {
-                    restartStopwatchAfterLoggedSet()
-                }
+                setCompletion(true, index: setIndex, at: date)
             }
             currentFocusIndexState = nextFocus
         }
@@ -472,7 +442,9 @@ class SetLoggingViewModel: ObservableObject {
                 }
 
             }
-            sets.remove(atOffsets: offsets)
+            var updated = sets
+            updated.remove(atOffsets: offsets)
+            applySetChanges(updated)
             if let setIndex = sets.firstIndex(where: { $0.id == focusedIndexId }),
                let prevFocusedType = currentFocusIndexState?.type {
                 currentFocusIndexState = .init(setIndex: setIndex, type: prevFocusedType)
@@ -495,8 +467,13 @@ class SetLoggingViewModel: ObservableObject {
     }
 
     func onAppear() {
-        if isInAddMode, let stopwatchStartedAt {
+        syncStopwatchActivity()
+    }
+
+    private func syncStopwatchActivity() {
+        if canResume, let stopwatchStartedAt {
             WorkoutStopwatchLiveActivityController.shared.restartStopwatch(
+                sessionID: sessionID,
                 exerciseName: selectedExercise,
                 completedSetCount: completedSetCount,
                 startedAt: stopwatchStartedAt
@@ -513,15 +490,14 @@ class SetLoggingViewModel: ObservableObject {
         }
         return Binding<Int>(
             get: { [weak self] in
-                guard let self else {
-                    return 0
-                }
+                guard let self, sets.indices.contains(currentFocusIndexState.setIndex) else { return 0 }
                 return sets[currentFocusIndexState.setIndex].reps
             },
             set: { [weak self] value in
                 guard let self, sets.indices.contains(currentFocusIndexState.setIndex) else { return }
-                sets[currentFocusIndexState.setIndex].reps = value
-                if value == 0 { sets[currentFocusIndexState.setIndex].isCompleted = false }
+                let index = currentFocusIndexState.setIndex
+                if value == 0 { setCompletion(false, index: index, at: .now) }
+                sets[index].reps = value
             })
     }
 
@@ -570,60 +546,33 @@ class SetLoggingViewModel: ObservableObject {
         return String(format: "%02d:%02d", minutes, seconds)
     }
 
-    private func restartStopwatchAfterLoggedSet() {
-        guard isInAddMode else { return }
-        let startedAt = Date()
-        stopwatchStartedAt = startedAt
-        WorkoutStopwatchLiveActivityController.shared.restartStopwatch(
-            exerciseName: selectedExercise,
-            completedSetCount: completedSetCount,
-            startedAt: startedAt
-        )
-        persistPendingSessionIfNeeded()
-    }
-
     private func stopStopwatch() {
         stopwatchStartedAt = nil
-        WorkoutStopwatchLiveActivityController.shared.stopStopwatch()
+        WorkoutStopwatchLiveActivityController.shared.stopStopwatch(sessionID: sessionID)
     }
 
     @discardableResult
     func persistPendingSessionIfNeeded() -> Bool {
-        guard shouldPersistPendingSession else { return false }
-        guard case .add = mode else { return false }
+        guard canResume else { return false }
 
-        let session = PendingSetLoggingSession(
+        if isMinimized {
+            SetLoggingSessionStore.saveMinimized(pendingSessionSnapshot)
+            return false
+        }
+        // A disappearing view or late recommendation from an older logger
+        // must never overwrite whichever workout is currently active.
+        guard SetLoggingSessionStore.load()?.id == sessionID else { return false }
+        return SetLoggingSessionStore.save(pendingSessionSnapshot)
+    }
+
+    private var pendingSessionSnapshot: PendingSetLoggingSession {
+        PendingSetLoggingSession(
+            id: sessionID,
             exerciseName: selectedExercise,
-            sets: sets.map { $0.pendingData },
+            sets: sets,
             startedAt: startedAt,
             stopwatchStartedAt: stopwatchStartedAt,
             isNewExercise: isNewExerciseSession
-        )
-        SetLoggingSessionStore.save(session)
-        return true
-    }
-}
-
-private extension StrengthSetData {
-    init(pendingData: PendingStrengthSetData) {
-        self.init(
-            id: pendingData.id,
-            weightInLbs: pendingData.weightInLbs,
-            reps: pendingData.reps,
-            restSeconds: pendingData.restSeconds,
-            rpe: pendingData.rpe,
-            isCompleted: pendingData.isCompleted
-        )
-    }
-
-    var pendingData: PendingStrengthSetData {
-        PendingStrengthSetData(
-            id: id,
-            weightInLbs: weightInLbs,
-            reps: reps,
-            restSeconds: restSeconds,
-            rpe: rpe,
-            isCompleted: isCompleted
         )
     }
 }

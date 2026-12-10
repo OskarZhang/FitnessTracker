@@ -102,7 +102,7 @@ final class FormShadowInteractionModel: ObservableObject {
 
     private struct State {
         var isActive = false
-        var castDirection = CGVector(dx: 0, dy: 1)
+        var castDirection = CGVector.zero
         var lastNormalizedPoint = CGPoint(x: 0.5, y: 0.5)
         var revision = 0
     }
@@ -128,14 +128,10 @@ final class FormShadowInteractionModel: ObservableObject {
             return
         }
 
-        // The fingertip acts as the light source, so the cast travels away
-        // from it. A slight downward bias preserves the resting top-light.
+        // A sustained touch moves the light slightly. At rest the cast is centered.
         state = State(
             isActive: true,
-            castDirection: CGVector(
-                dx: (0.5 - quantizedPoint.x) * 2,
-                dy: 0.35 + ((0.5 - quantizedPoint.y) * 1.3)
-            ),
+            castDirection: CGVector(dx: 0.5 - quantizedPoint.x, dy: 0.5 - quantizedPoint.y),
             lastNormalizedPoint: quantizedPoint,
             revision: state.revision + 1
         )
@@ -151,20 +147,10 @@ final class FormShadowInteractionModel: ObservableObject {
     #endif
 
     func reset(animated: Bool) {
-        guard state.isActive ||
-                state.castDirection.dx != 0 ||
-                state.castDirection.dy != 1
-        else {
-            return
-        }
+        guard state.isActive else { return }
 
         let changes = {
-            self.state = State(
-                isActive: false,
-                castDirection: CGVector(dx: 0, dy: 1),
-                lastNormalizedPoint: self.state.lastNormalizedPoint,
-                revision: self.state.revision
-            )
+            self.state = State(lastNormalizedPoint: self.state.lastNormalizedPoint, revision: self.state.revision)
         }
 
         if animated {
@@ -197,6 +183,8 @@ private struct FormShadowModifier: ViewModifier {
         let direction = effectiveDirection
 
         content
+            // Cast one silhouette so labels, icons and inner strokes don't cast their own shadows.
+            .compositingGroup()
             .shadow(
                 color: Color.black.opacity(values.opacity),
                 radius: values.radius,
@@ -214,7 +202,7 @@ private struct FormShadowModifier: ViewModifier {
               !reduceMotion,
               !voiceOverEnabled
         else {
-            return CGVector(dx: 0, dy: 1)
+            return .zero
         }
         return interaction.castDirection
     }
@@ -454,46 +442,27 @@ enum FormPalette {
             : Color(red: 239 / 255, green: 235 / 255, blue: 227 / 255)
     }
 
-    static func raisedTop(for colorScheme: ColorScheme) -> Color {
+    static func raised(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
-            ? Color(red: 47 / 255, green: 47 / 255, blue: 45 / 255)
-            : Color(red: 252 / 255, green: 250 / 255, blue: 245 / 255)
+            ? Color(red: 41 / 255, green: 42 / 255, blue: 41 / 255)
+            : Color(red: 250 / 255, green: 248 / 255, blue: 242 / 255)
     }
 
-    static func raisedBottom(for colorScheme: ColorScheme) -> Color {
+    static func molded(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
-            ? Color(red: 27 / 255, green: 28 / 255, blue: 27 / 255)
-            : Color(red: 243 / 255, green: 240 / 255, blue: 233 / 255)
+            ? Color(red: 33 / 255, green: 34 / 255, blue: 33 / 255)
+            : Color(red: 244 / 255, green: 241 / 255, blue: 234 / 255)
     }
 
-    static func recessedTop(for colorScheme: ColorScheme) -> Color {
+    static func recessed(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
-            ? Color(red: 13 / 255, green: 14 / 255, blue: 14 / 255)
-            : Color(red: 229 / 255, green: 225 / 255, blue: 217 / 255)
-    }
-
-    static func recessedBottom(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark
-            ? Color(red: 29 / 255, green: 30 / 255, blue: 29 / 255)
-            : Color(red: 239 / 255, green: 235 / 255, blue: 227 / 255)
-    }
-
-    static func edgeDark(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark
-            ? Color.black.opacity(0.92)
-            : Color.black.opacity(0.16)
-    }
-
-    static func edgeLight(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.24)
-            : Color.white.opacity(0.96)
+            ? Color(red: 24 / 255, green: 25 / 255, blue: 24 / 255)
+            : Color(red: 231 / 255, green: 228 / 255, blue: 220 / 255)
     }
 
     static func hairline(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.18)
+        colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)
     }
-
 }
 
 struct SkeuomorphicScreenBackground: View {
@@ -503,134 +472,42 @@ struct SkeuomorphicScreenBackground: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        ZStack {
-            FormPalette.canvas(for: colorScheme)
-
-            LinearGradient(
-                colors: colorScheme == .dark
-                    ? [Color.white.opacity(0.035), .clear, Color.black.opacity(0.19)]
-                    : [Color.white.opacity(0.58), .clear, Color.black.opacity(0.035)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            if !reduceTransparency {
-                RadialGradient(
-                    colors: [accent.opacity(colorScheme == .dark ? 0.055 : 0.035), .clear],
-                    center: .topTrailing,
-                    startRadius: 10,
-                    endRadius: 340
-                )
+        FormPalette.canvas(for: colorScheme)
+            .overlay {
+                if !reduceTransparency {
+                    accent.opacity(colorScheme == .dark ? 0.022 : 0.012)
+                }
             }
-        }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }
 
-struct SkeuomorphicPanelModifier: ViewModifier {
+/// Panels share a continuous outline. Fill and elevation distinguish raised and inset surfaces.
+struct FormPanelModifier: ViewModifier {
     let cornerRadius: CGFloat
-    let level: SkeuomorphicSurfaceLevel
-    let accent: Color
+    let recessed: Bool
+    let shadowElevation: FormShadowElevation?
+    var activeBorder: Color? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background {
-                ZStack {
-                    shape.fill(panelGradient)
-
-                    if level == .recessed {
-                        shape
-                            .strokeBorder(
-                                FormPalette.edgeDark(for: colorScheme),
-                                lineWidth: colorSchemeContrast == .increased ? 1.6 : 1.1
-                            )
-                        insetShape(by: innerStrokeInset)
-                            .strokeBorder(
-                                Color.black.opacity(colorScheme == .dark ? 0.56 : 0.16),
-                                lineWidth: colorSchemeContrast == .increased ? 1.4 : 1
-                            )
-                            .padding(innerStrokeInset)
-                    }
-                }
-            }
-            .overlay {
-                if level != .recessed {
-                    shape.strokeBorder(
-                        edgeGradient,
-                        lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
-                    )
-                    insetShape(by: innerStrokeInset)
-                        .strokeBorder(
-                            FormPalette.edgeLight(for: colorScheme).opacity(level == .hero ? 0.76 : 0.54),
-                            lineWidth: 0.7
+                shape
+                    .fill(recessed ? FormPalette.recessed(for: colorScheme) : FormPalette.raised(for: colorScheme))
+                    .overlay {
+                        shape.strokeBorder(
+                            activeBorder ?? FormPalette.hairline(for: colorScheme),
+                            lineWidth: contrast == .increased || activeBorder != nil ? 1.5 : 1
                         )
-                        .padding(innerStrokeInset)
-                }
+                    }
+                    .formShadow(elevation: shadowElevation)
             }
-            .formShadow(elevation: shadowElevation)
-    }
-
-    private var shape: RoundedRectangle {
-        RoundedRectangle(
-            cornerRadius: cornerRadius,
-            style: .continuous
-        )
-    }
-
-    private var innerStrokeInset: CGFloat { 1.4 }
-
-    private func insetShape(by inset: CGFloat) -> RoundedRectangle {
-        RoundedRectangle(
-            cornerRadius: max(0, cornerRadius - inset),
-            style: .continuous
-        )
-    }
-
-    private var panelGradient: LinearGradient {
-        let colors: [Color]
-        switch level {
-        case .recessed:
-            colors = [
-                FormPalette.recessedTop(for: colorScheme),
-                FormPalette.recessedBottom(for: colorScheme)
-            ]
-        case .raised, .hero:
-            colors = [
-                FormPalette.raisedTop(for: colorScheme),
-                FormPalette.raisedBottom(for: colorScheme)
-            ]
-        }
-        return LinearGradient(
-            colors: colors.map { $0.opacity(reduceTransparency ? 1 : 0.99) },
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    private var edgeGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                FormPalette.edgeLight(for: colorScheme),
-                FormPalette.hairline(for: colorScheme),
-                FormPalette.edgeDark(for: colorScheme)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    private var shadowElevation: FormShadowElevation? {
-        switch level {
-        case .recessed: return nil
-        case .raised: return .raised
-        case .hero: return .hero
-        }
     }
 }
 
@@ -683,15 +560,11 @@ private struct SkeuomorphicButtonBody: View {
         configuration.label
             .foregroundStyle(kind == .primary ? primaryForeground : Color.primary)
             .background {
-                if kind == .primary {
-                    buttonShape.fill(primaryGradient)
-                } else {
-                    buttonShape.fill(secondaryGradient)
-                }
+                buttonShape.fill(buttonFill)
             }
             .overlay {
                 buttonShape.stroke(
-                    edgeGradient,
+                    FormPalette.hairline(for: colorScheme),
                     lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
                 )
             }
@@ -734,35 +607,12 @@ private struct SkeuomorphicButtonBody: View {
         )
     }
 
-    private var primaryGradient: LinearGradient {
-        LinearGradient(
-            colors: [effectiveAccent.opacity(0.98), effectiveAccent, effectiveAccent.opacity(0.78)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    private var secondaryGradient: LinearGradient {
-        let isCompact = kind == .compact || kind == .circular
-        let top = isCompact
-            ? FormPalette.recessedBottom(for: colorScheme)
-            : FormPalette.raisedTop(for: colorScheme)
-        let bottom = isCompact
-            ? FormPalette.recessedTop(for: colorScheme)
-            : FormPalette.raisedBottom(for: colorScheme)
-        return LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
-    }
-
-    private var edgeGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                kind == .primary ? Color.white.opacity(0.42) : FormPalette.edgeLight(for: colorScheme),
-                kind == .primary ? effectiveAccent.opacity(0.55) : FormPalette.hairline(for: colorScheme),
-                kind == .primary ? Color.black.opacity(0.58) : FormPalette.edgeDark(for: colorScheme)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+    private var buttonFill: Color {
+        switch kind {
+        case .primary: effectiveAccent
+        case .secondary: FormPalette.raised(for: colorScheme)
+        case .compact, .circular: FormPalette.molded(for: colorScheme)
+        }
     }
 
     private var primaryForeground: Color {
@@ -812,34 +662,15 @@ struct SkeuomorphicMetalIcon: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: outerCornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            FormPalette.raisedTop(for: colorScheme),
-                            FormPalette.raisedBottom(for: colorScheme)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(FormPalette.raised(for: colorScheme))
                 .overlay {
                     RoundedRectangle(cornerRadius: outerCornerRadius, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    FormPalette.edgeLight(for: colorScheme),
-                                    FormPalette.edgeDark(for: colorScheme)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.1
-                        )
+                        .strokeBorder(FormPalette.hairline(for: colorScheme), lineWidth: 1)
                 }
                 .formShadow(elevation: .control)
 
             RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous)
-                .fill(FormPalette.recessedTop(for: colorScheme))
+                .fill(FormPalette.recessed(for: colorScheme))
                 .padding(iconInset)
                 .overlay {
                     RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous)
@@ -853,28 +684,6 @@ struct SkeuomorphicMetalIcon: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-    }
-}
-
-struct SkeuomorphicBadge: View {
-    let title: String
-    var systemName: String? = nil
-    var accent: Color = .accentColor
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if let systemName {
-                Image(systemName: systemName)
-                    .font(.system(size: 11, weight: .bold))
-            }
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-        }
-        .foregroundStyle(accent)
-        .padding(.horizontal, 11)
-        .padding(.vertical, 6)
-        .skeuomorphicInset(cornerRadius: 999, accent: accent)
     }
 }
 
@@ -916,16 +725,7 @@ struct SkeuomorphicDivider: View {
 
     var body: some View {
         Rectangle()
-            .fill(
-                LinearGradient(
-                    colors: [
-                        FormPalette.edgeDark(for: colorScheme),
-                        FormPalette.edgeLight(for: colorScheme).opacity(0.72)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+            .fill(FormPalette.hairline(for: colorScheme))
             .frame(height: 1)
             .accessibilityHidden(true)
     }
@@ -938,10 +738,10 @@ extension View {
         accent: Color = .accentColor
     ) -> some View {
         modifier(
-            SkeuomorphicPanelModifier(
+            FormPanelModifier(
                 cornerRadius: cornerRadius,
-                level: level,
-                accent: accent
+                recessed: level == .recessed,
+                shadowElevation: level == .recessed ? nil : (level == .hero ? .hero : .raised)
             )
         )
     }

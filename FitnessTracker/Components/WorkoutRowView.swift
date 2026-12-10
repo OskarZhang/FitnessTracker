@@ -25,19 +25,23 @@ struct WorkoutRowView: View {
     var body: some View {
         HStack(spacing: 12) {
             if !dynamicTypeSize.isAccessibilitySize {
-            Image(systemName: exerciseIcon)
-                .font(.body.weight(.semibold))
+                Group {
+                    switch type {
+                    case .strength:
+                        ExerciseIcon(name: name)
+                            .padding(5)
+                            .task(id: name) {
+                                // Skip historical rows that only flash past while scrolling.
+                                try? await Task.sleep(for: .milliseconds(350))
+                                await ExerciseIconResolver.shared.resolve(name)
+                            }
+                    case .cardio:
+                        Image(systemName: "figure.run")
+                            .font(.title2.weight(.medium))
+                    }
+                }
                 .foregroundStyle(isPressed ? HomeFormHardware.accent : Color.primary.opacity(0.88))
-                .frame(
-                    width: min(iconContainerSize, 56),
-                    height: min(iconContainerSize, 56)
-                )
-                .homeHardwareRecessed(
-                    cornerRadius: FormLayoutMetrics.concentricCornerRadius(
-                        outerRadius: FormLayoutMetrics.cardCornerRadius,
-                        inset: 12
-                    )
-                )
+                .frame(width: min(iconContainerSize, 56), height: min(iconContainerSize, 56))
                 .accessibilityHidden(true)
             }
 
@@ -75,15 +79,6 @@ struct WorkoutRowView: View {
             shadowElevation: nil,
             isPressed: isPressed
         )
-    }
-
-    private var exerciseIcon: String {
-        switch type {
-        case .strength:
-            return "dumbbell.fill"
-        case .cardio:
-            return "figure.run"
-        }
     }
 
     private var metricSummary: String {

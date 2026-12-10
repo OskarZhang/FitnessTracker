@@ -26,7 +26,7 @@ final class CriticalPathUITests: XCTestCase {
 
     @MainActor
     func testTimerFlowStartsWhileLogging() throws {
-        let app = launchApp(["UI_TEST_RESET", "UI_TEST_COMPLETE_ONBOARDING", "UI_TEST_SKIP_FIRST_TIME_PROMPT"])
+        let app = launchApp(["UI_TEST_RESET", "UI_TEST_COMPLETE_ONBOARDING"])
 
         openBenchPressLogging(app)
 
@@ -36,11 +36,7 @@ final class CriticalPathUITests: XCTestCase {
 
         app.buttons["setLogging.repField.0"].tap()
         app.buttons["10 reps"].tap()
-        app.buttons["setLogging.dismissEditorButton"].tap()
-
-        let completeSetControl = app.descendants(matching: .any)["setLogging.completeSetButton.0"]
-        XCTAssertTrue(completeSetControl.waitForExistence(timeout: 8))
-        tapWhenInteractable(completeSetControl)
+        tapWhenInteractable(app.buttons["Complete set"])
 
         let stopwatchStatus = app.descendants(matching: .any)["setLogging.stopwatchStatus"]
         XCTAssertTrue(stopwatchStatus.waitForExistence(timeout: 8))
@@ -69,14 +65,13 @@ final class CriticalPathUITests: XCTestCase {
         screenshotPrefix: String = ""
     ) throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(["UI_TEST_RESET", "UI_TEST_COMPLETE_ONBOARDING", "UI_TEST_SKIP_FIRST_TIME_PROMPT"])
+        let app = launchApp(["UI_TEST_RESET", "UI_TEST_COMPLETE_ONBOARDING"])
         openExerciseLogging(app, exerciseName: exerciseName, createNew: true)
 
         tapWhenInteractable(app.descendants(matching: .any)["setLogging.addSetButton"])
         tapWhenInteractable(app.buttons["setLogging.repField.0"])
         tapWhenInteractable(app.buttons["10 reps"])
-        tapWhenInteractable(app.buttons["setLogging.dismissEditorButton"])
-        tapWhenInteractable(app.descendants(matching: .any)["setLogging.completeSetButton.0"])
+        tapWhenInteractable(app.buttons["Complete set"])
 
         let stopwatch = app.descendants(matching: .any)["setLogging.stopwatchStatus"]
         XCTAssertTrue(stopwatch.waitForExistence(timeout: 8))
@@ -174,43 +169,6 @@ final class CriticalPathUITests: XCTestCase {
         XCTAssertTrue(addWorkoutButton.waitForExistence(timeout: 10))
     }
 
-    private func launchApp(_ launchArguments: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = launchArguments
-        app.launch()
-        return app
-    }
-
-    private func openBenchPressLogging(_ app: XCUIApplication) {
-        openExerciseLogging(app, exerciseName: "Bench Press")
-    }
-
-    private func openExerciseLogging(
-        _ app: XCUIApplication,
-        exerciseName: String,
-        createNew: Bool = false
-    ) {
-        let addWorkoutButton = app.buttons["home.addWorkoutButton"]
-        XCTAssertTrue(addWorkoutButton.waitForExistence(timeout: 5))
-        addWorkoutButton.tap()
-
-        let exerciseInput = app.textFields["addWorkout.exerciseInput"]
-        XCTAssertTrue(exerciseInput.waitForExistence(timeout: 5))
-        exerciseInput.tap()
-        exerciseInput.typeText(exerciseName)
-
-        let selectionIdentifier = createNew
-            ? "addWorkout.createExerciseButton"
-            : "addWorkout.suggestion.\(exerciseName)"
-        let suggestionButton = app.buttons[selectionIdentifier]
-        XCTAssertTrue(suggestionButton.waitForExistence(timeout: 5))
-        suggestionButton.tap()
-
-        let addSetControl = app.descendants(matching: .any)["setLogging.addSetButton"]
-        XCTAssertTrue(addSetControl.waitForExistence(timeout: 10))
-        XCTAssertTrue(addSetControl.isHittable || waitForHittable(addSetControl, timeout: 6))
-    }
-
     private func assertLiveActivityContent(
         in springboard: XCUIApplication,
         exerciseName: String,
@@ -240,40 +198,14 @@ final class CriticalPathUITests: XCTestCase {
         _ name: String,
         springboard: XCUIApplication
     ) throws {
-        let screenshot = XCUIScreen.main.screenshot()
-        let directory = URL(
-            fileURLWithPath: ProcessInfo.processInfo.environment["UI_TEST_SCREENSHOT_DIRECTORY"]
-                ?? "/tmp/fitnesstracker-live-activity",
-            isDirectory: true
+        try writeScreenshot(
+            to: "/tmp/fitnesstracker-live-activity/\(name).png",
+            attachmentName: "live-activity-\(name)"
         )
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try screenshot.pngRepresentation.write(to: directory.appendingPathComponent("\(name).png"))
-
-        let attachment = XCTAttachment(screenshot: screenshot)
-        attachment.name = "live-activity-\(name)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
 
         let accessibility = XCTAttachment(string: springboard.debugDescription)
         accessibility.name = "live-activity-\(name)-accessibility"
         accessibility.lifetime = .keepAlways
         add(accessibility)
-    }
-
-    private func tapWhenInteractable(_ element: XCUIElement, timeout: TimeInterval = 6) {
-        _ = waitForHittable(element, timeout: timeout)
-
-        if element.isHittable {
-            element.tap()
-            return
-        }
-
-        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-    }
-
-    private func waitForHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let predicate = NSPredicate(format: "exists == true AND hittable == true")
-        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 }

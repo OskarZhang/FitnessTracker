@@ -8,4 +8,6 @@ struct WorkoutStopwatchAttributes: ActivityAttributes {
     }
 
     var exerciseName: String
+    // Optional for live activities created before independent superset timers.
+    var sessionID: UUID? = nil
 }

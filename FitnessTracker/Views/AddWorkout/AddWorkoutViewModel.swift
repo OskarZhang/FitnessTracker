@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 @MainActor
-class AddWorkoutViewModel: ObservableObject {
+class AddWorkoutViewModel: ObservableObject, Identifiable {
 
     @Published var showingSetLogger = false
 
@@ -23,11 +23,21 @@ class AddWorkoutViewModel: ObservableObject {
 
     init(
         exerciseService: any ExerciseServing,
-        healthKitManager: any HealthKitManaging
+        healthKitManager: any HealthKitManaging,
+        resumingSession: SetLoggingViewModel? = nil
     ) {
         self.exerciseService = exerciseService
         self.healthKitManager = healthKitManager
-        restorePendingSessionIfNeeded()
+        if let resumingSession {
+            // Retain the logger itself, including any work still in flight.
+            isRestoringPendingSession = true
+            selectedExercise = resumingSession.selectedExercise
+            setLoggingViewModel = resumingSession
+            showingSetLogger = true
+            isRestoringPendingSession = false
+        } else {
+            restorePendingSessionIfNeeded()
+        }
     }
 
     func getExerciseSuggestions(name: String) -> [String] {

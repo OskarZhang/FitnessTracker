@@ -8,9 +8,9 @@
 import SwiftUI
 
 enum SetLoggingEditorMetrics {
-    static let compactHeight: CGFloat = 244
-    static let standardHeight: CGFloat = 304
-    static let accessibilityHeight: CGFloat = 360
+    static let compactHeight: CGFloat = 248
+    static let standardHeight: CGFloat = 280
+    static let accessibilityHeight: CGFloat = 320
 
     static func height(compact: Bool, accessibility: Bool) -> CGFloat {
         if accessibility && !compact {
@@ -25,36 +25,6 @@ enum SetLoggingEditorMetrics {
 /// molded athletic hardware.
 enum WorkoutFormHardware {
     static var accent: Color { AppAccentColor.currentColor }
-    static let bone = Color(red: 247 / 255, green: 243 / 255, blue: 234 / 255)
-    static let graphite = Color(red: 23 / 255, green: 25 / 255, blue: 26 / 255)
-    static let rubber = Color(red: 37 / 255, green: 39 / 255, blue: 40 / 255)
-    static let aluminum = Color(red: 170 / 255, green: 169 / 255, blue: 163 / 255)
-
-    static func accentHighlight(for colorScheme: ColorScheme) -> Color {
-        AppAccentColor.highlight(for: accent, colorScheme: colorScheme)
-    }
-
-    static func accentForeground(for colorScheme: ColorScheme) -> Color {
-        AppAccentColor.contrastingForeground(on: accent, colorScheme: colorScheme)
-    }
-
-    static func moldedSurface(for colorScheme: ColorScheme) -> Color {
-        FormPalette.raisedBottom(for: colorScheme)
-    }
-
-    static func raisedSurface(for colorScheme: ColorScheme) -> Color {
-        FormPalette.raisedTop(for: colorScheme)
-    }
-
-    static func recessedSurface(for colorScheme: ColorScheme) -> Color {
-        FormPalette.recessedTop(for: colorScheme)
-    }
-
-    static func hairline(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.13)
-            : Color.black.opacity(0.16)
-    }
 }
 
 enum WorkoutFormPanelDepth {
@@ -62,110 +32,66 @@ enum WorkoutFormPanelDepth {
     case recessed
 }
 
-/// A border-only shell for the shared weight/repetition editor. The shell is
-/// intentionally transparent so the screen canvas remains continuous when the
-/// focused editor changes modes.
-struct WorkoutFormEditorBorder: View {
+/// Native glass over an opaque underlay keeps scrolling rows out of the input
+/// surface while retaining the system's edge lighting and material treatment.
+struct WorkoutFormEditorBackground: View {
     let cornerRadius: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(
-                LinearGradient(
-                    colors: [
-                        WorkoutFormHardware.aluminum.opacity(colorScheme == .dark ? 0.3 : 0.46),
-                        WorkoutFormHardware.hairline(for: colorScheme),
-                        Color.black.opacity(colorScheme == .dark ? 0.56 : 0.14),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: colorSchemeContrast == .increased ? 1.6 : 1
-            )
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        Group {
+            if reduceTransparency {
+                shape.fill(surface)
+            } else {
+                Color.clear
+                    .glassEffect(.regular.tint(surface), in: shape)
+                    .background { shape.fill(surface) }
+            }
+        }
+        .clipShape(shape.visibleShape)
+        .contentShape(.accessibility, Rectangle())
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var shape: OpenBottomEditorShape {
+        OpenBottomEditorShape(cornerRadius: cornerRadius)
+    }
+
+    private var surface: Color {
+        FormPalette.molded(for: colorScheme)
     }
 }
 
-struct WorkoutFormPanelModifier: ViewModifier {
+private struct OpenBottomEditorShape: Shape {
     let cornerRadius: CGFloat
-    let depth: WorkoutFormPanelDepth
-    let active: Bool
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-
-    func body(content: Content) -> some View {
-        content
-            .background {
-                shape
-                    .fill(
-                        depth == .raised
-                            ? WorkoutFormHardware.moldedSurface(for: colorScheme)
-                            : WorkoutFormHardware.recessedSurface(for: colorScheme)
-                    )
-                    .overlay {
-                        shape.strokeBorder(
-                            edgeGradient,
-                            lineWidth: colorSchemeContrast == .increased
-                                ? 1.6
-                                : (active ? 1.5 : 1)
-                        )
-                    }
-                    .overlay {
-                        if depth == .raised {
-                            insetShape(by: innerStrokeInset)
-                                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.045 : 0.46), lineWidth: 0.7)
-                                .padding(innerStrokeInset)
-                        }
-                    }
-                    .formShadow(elevation: depth == .raised ? .raised : nil)
-            }
-    }
-
-    private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-    }
-
-    private var innerStrokeInset: CGFloat { 1 }
-
-    private func insetShape(by inset: CGFloat) -> RoundedRectangle {
-        RoundedRectangle(
-            cornerRadius: max(0, cornerRadius - inset),
+    var visibleShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: cornerRadius,
+            topTrailingRadius: cornerRadius,
             style: .continuous
         )
     }
 
-    private var edgeGradient: LinearGradient {
-        LinearGradient(
-            colors: active
-                ? [
-                    AppAccentColor.highlight(
-                        for: WorkoutFormHardware.accent,
-                        colorScheme: colorScheme,
-                        amount: 0.24
-                    ),
-                    WorkoutFormHardware.accent.opacity(0.62),
-                ]
-                : [
-                    WorkoutFormHardware.aluminum.opacity(colorScheme == .dark ? 0.3 : 0.46),
-                    WorkoutFormHardware.hairline(for: colorScheme),
-                    Color.black.opacity(colorScheme == .dark ? 0.56 : 0.14),
-                ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
+    func path(in rect: CGRect) -> Path {
+        // Extend only the drawing path; the backing exposes its clipped
+        // rectangle separately as its accessibility shape.
+        let extendedRect = CGRect(
+            x: rect.minX, y: rect.minY,
+            width: rect.width, height: rect.height + 8
         )
+        return visibleShape.path(in: extendedRect)
     }
-
 }
 
 struct WorkoutFormButtonStyle: ButtonStyle {
     enum Kind {
         case molded
         case key
+        case tintedKey
         case accent
         case puck
     }
@@ -203,7 +129,7 @@ private struct WorkoutFormButtonBody: View {
                     .fill(buttonFill)
                     .overlay {
                         buttonShape.strokeBorder(
-                            edgeGradient,
+                            FormPalette.hairline(for: colorScheme),
                             lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
                         )
                     }
@@ -227,7 +153,7 @@ private struct WorkoutFormButtonBody: View {
         kind == .puck
             ? 999
             : (requestedCornerRadius
-                ?? (kind == .key
+                ?? (kind == .key || kind == .tintedKey
                     ? FormLayoutMetrics.insetCornerRadius
                     : FormLayoutMetrics.controlCornerRadius))
     }
@@ -249,38 +175,21 @@ private struct WorkoutFormButtonBody: View {
         if kind == .accent || isSelected {
             return WorkoutFormHardware.accent
         }
-        return kind == .key
-            ? WorkoutFormHardware.raisedSurface(for: colorScheme)
-            : WorkoutFormHardware.moldedSurface(for: colorScheme)
+        let keySurface = FormPalette.raised(for: colorScheme)
+        if kind == .tintedKey {
+            return keySurface.mix(with: WorkoutFormHardware.accent, by: 0.18)
+        }
+        return kind == .key ? keySurface : FormPalette.molded(for: colorScheme)
     }
 
     private var foregroundColor: Color {
+        if kind == .tintedKey && !isSelected {
+            return WorkoutFormHardware.accent.mix(with: .primary, by: colorScheme == .dark ? 0.24 : 0.12)
+        }
         guard kind == .accent || isSelected else { return .primary }
         return AppAccentColor.contrastingForeground(
             on: WorkoutFormHardware.accent,
             colorScheme: colorScheme
-        )
-    }
-
-    private var edgeGradient: LinearGradient {
-        LinearGradient(
-            colors: kind == .accent || isSelected
-                ? [
-                    AppAccentColor.highlight(
-                        for: WorkoutFormHardware.accent,
-                        colorScheme: colorScheme,
-                        amount: 0.34
-                    ),
-                    WorkoutFormHardware.accent,
-                    Color.black.opacity(0.48),
-                ]
-                : [
-                    WorkoutFormHardware.aluminum.opacity(colorScheme == .dark ? 0.34 : 0.52),
-                    WorkoutFormHardware.hairline(for: colorScheme),
-                    Color.black.opacity(colorScheme == .dark ? 0.64 : 0.2),
-                ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
         )
     }
 
@@ -298,10 +207,11 @@ extension View {
         active: Bool = false
     ) -> some View {
         modifier(
-            WorkoutFormPanelModifier(
+            FormPanelModifier(
                 cornerRadius: cornerRadius,
-                depth: depth,
-                active: active
+                recessed: depth == .recessed,
+                shadowElevation: depth == .raised ? .raised : nil,
+                activeBorder: active ? WorkoutFormHardware.accent : nil
             )
         )
     }
@@ -323,17 +233,6 @@ enum RecordType {
 enum NumberEditMode {
     case overwrite
     case append
-}
-
-
-struct OnReturnModifier: ViewModifier {
-    let action: () -> Void
-    
-    func body(content: Content) -> some View {
-        content.onSubmit {
-            action()
-        }
-    }
 }
 
 struct NumberPad: View {
@@ -369,20 +268,6 @@ struct NumberPad: View {
 
     var body: some View {
         VStack(spacing: gridSpacing) {
-            if !compactLayout {
-                HStack(spacing: gridSpacing) {
-                    Text(type == .weight ? "WEIGHT INPUT" : "REP INPUT")
-                        .font(.caption2.weight(.bold))
-                        .tracking(1)
-                        .foregroundStyle(.secondary)
-                    Rectangle()
-                        .fill(WorkoutFormHardware.aluminum.opacity(colorScheme == .dark ? 0.22 : 0.42))
-                        .frame(height: 1)
-                }
-                .accessibilityHidden(true)
-                .padding(.horizontal, 2)
-                .padding(.bottom, 2)
-            }
             HStack(spacing: gridSpacing) {
                 if type == .weight {
                     quickAddWeightButton(5)
@@ -424,8 +309,8 @@ struct NumberPad: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.horizontal, compactLayout ? 8 : 10)
-        .padding(.top, compactLayout ? 4 : 8)
-        .padding(.bottom, compactLayout ? 4 : 8)
+        .padding(.top, compactLayout ? 8 : 12)
+        .padding(.bottom, compactLayout ? 4 : 6)
         .frame(height: editorHeight, alignment: .top)
     }
     
@@ -547,7 +432,7 @@ struct NumberPad: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: numberKeyHeight)
         }
-        .buttonStyle(WorkoutFormButtonStyle(kind: .accent, cornerRadius: keyCornerRadius))
+        .buttonStyle(WorkoutFormButtonStyle(kind: .tintedKey, cornerRadius: keyCornerRadius))
         .disabled(value == 0)
         .accessibilityLabel("Complete set")
     }
@@ -559,7 +444,7 @@ struct NumberPad: View {
     }
 
     private var compactLayout: Bool {
-        verticalSizeClass == .compact
+        editorHeight < SetLoggingEditorMetrics.standardHeight
     }
 
     private var gridSpacing: CGFloat {

@@ -1,29 +1,8 @@
 import SwiftUI
 import UIKit
 
-enum WeightDisplayFormatter {
-    static func string(fromPounds pounds: Double) -> String {
-        string(fromCents: Int((max(0, pounds) * 100).rounded()))
-    }
-
-    static func string(fromCents cents: Int) -> String {
-        let safeCents = max(0, cents)
-        let wholePounds = safeCents / 100
-        let fractionalCents = safeCents % 100
-
-        if fractionalCents == 0 {
-            return "\(wholePounds)"
-        }
-        if fractionalCents % 10 == 0 {
-            return String(format: "%d.%01d", wholePounds, fractionalCents / 10)
-        }
-        return String(format: "%d.%02d", wholePounds, fractionalCents)
-    }
-}
-
 struct WeightPlatePicker: View {
     private static let coordinateSpaceName = "weightPlatePickerSpace"
-    private static let denominations = [4_500, 2_500, 1_000, 500]
 
     @Binding private var weightInLbs: Double
     private let editorHeight: CGFloat
@@ -34,7 +13,8 @@ struct WeightPlatePicker: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var placedPlates: [PlacedWeightPlate] = []
+    @State private var stack = WeightPlateStack()
+    @State private var transfers: [PlateTransfer] = []
     @State private var activeDrag: ActivePlateDrag?
     @State private var pickerSize: CGSize = .zero
     @State private var trayFrame: CGRect = .zero
@@ -72,13 +52,18 @@ struct WeightPlatePicker: View {
                 alignment: .top
             )
             .overlay(alignment: .topLeading) {
+                ForEach(transfers) { transfer in
+                    transferView(transfer)
+                }
                 if let activeDrag {
+                    let trayScale = min(1, sourceCardScale(for: pickerSize.width - pickerHorizontalPadding * 2))
                     WeightPlate3D(
                         cents: activeDrag.cents,
                         diameter: plateDiameter(for: activeDrag.cents),
                         edgeDepth: plateEdgeDepth(for: activeDrag.cents),
                         pose: activeDrag.pose
                     )
+                        .scaleEffect(activeDrag.pose == .tray ? trayScale : 1)
                         .position(activeDrag.location)
                         .id(activeDrag.id)
                         .transition(.identity)
@@ -97,23 +82,22 @@ struct WeightPlatePicker: View {
         .frame(height: editorHeight)
         .background(Color.clear)
         .onAppear {
-            rebuildPlateStack(from: weightInLbs)
+            stack = WeightPlateStack(pounds: weightInLbs)
             liftFeedback.prepare()
             placementFeedback.prepare()
             selectionFeedback.prepare()
         }
         .onChange(of: weightInLbs) { _, newValue in
-            let newCents = Int((max(0, newValue) * 100).rounded())
-            guard newCents != totalCents, activeDrag == nil else { return }
-            rebuildPlateStack(from: newValue)
+            let newCents = WeightPlateStack.cents(fromPounds: newValue)
+            guard newCents != stack.totalCents, activeDrag == nil else { return }
+            transfers.removeAll()
+            stack = WeightPlateStack(pounds: newValue)
         }
-        .onPreferenceChange(PlateTrayFramePreferenceKey.self) { trayFrame = $0 }
-        .onPreferenceChange(TrayPlateFramesPreferenceKey.self) { trayPlateFrames = $0 }
-        .onPreferenceChange(PlateDropZoneFramePreferenceKey.self) { dropZoneFrame = $0 }
         .onChange(of: interactionIsLocked) { _, isLocked in
             onInteractionChanged(isLocked)
         }
         .onDisappear {
+            transfers.removeAll()
             onInteractionChanged(false)
             commitPendingMutationImmediately()
         }
@@ -142,30 +126,12 @@ struct WeightPlatePicker: View {
 
             GeometryReader { trayProxy in
                 let cardScale = sourceCardScale(for: trayProxy.size.width)
+                let plateScale = min(1, cardScale)
 
                 HStack(spacing: 6) {
-                    ForEach(Self.denominations, id: \.self) { cents in
+                    ForEach(WeightPlateStack.denominations, id: \.self) { cents in
                         VStack(spacing: 3) {
-                            WeightPlate3D(
-                                cents: cents,
-                                diameter: plateDiameter(for: cents),
-                                edgeDepth: plateEdgeDepth(for: cents),
-                                pose: .tray
-                            )
-                            .opacity(trayPlateOpacity(for: cents))
-                            .background {
-                                GeometryReader { plateProxy in
-                                    Color.clear.preference(
-                                        key: TrayPlateFramesPreferenceKey.self,
-                                        value: [
-                                            cents: plateProxy.frame(
-                                                in: .named(Self.coordinateSpaceName)
-                                            )
-                                        ]
-                                    )
-                                }
-                            }
-                            .frame(height: sourcePlateStageHeight)
+                            trayPlate(cents: cents, scale: plateScale)
 
                             Text("\(WeightDisplayFormatter.string(fromCents: cents)) lb")
                                 .font(
@@ -176,6 +142,7 @@ struct WeightPlatePicker: View {
                                 .foregroundStyle(.primary)
                                 .monospacedDigit()
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.65)
                         }
                             .padding(.top, 3)
                             .padding(.bottom, 4)
@@ -210,25 +177,42 @@ struct WeightPlatePicker: View {
                             lineWidth: 2
                         )
                         .allowsHitTesting(false)
+                        .animation(shouldAnimate ? .easeOut(duration: 0.14) : nil, value: trayIsTargeted)
                 }
-                .animation(
-                    .easeOut(duration: reduceMotion ? 0 : 0.14),
-                    value: trayIsTargeted
-                )
-                .background {
-                    GeometryReader { trayProxy in
-                        Color.clear.preference(
-                            key: PlateTrayFramePreferenceKey.self,
-                            value: trayProxy.frame(in: .named(Self.coordinateSpaceName))
-                        )
-                    }
-                }
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(Self.coordinateSpaceName))
+                } action: { trayFrame = $0 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Plate tray")
                 .accessibilityIdentifier("setLogging.weightPicker.tray")
             }
             .frame(height: trayCardHeight)
         }
+    }
+
+    private func trayPlate(cents: Int, scale: CGFloat) -> some View {
+        let diameter = plateDiameter(for: cents) * scale
+        let inTransit = transfers.contains { $0.plate.cents == cents }
+        let reveal = trayPlateReveal(for: cents, diameter: diameter, inTransit: inTransit)
+        let depth = reduceMotion ? 0 : 1 - reveal
+
+        return WeightPlate3D(
+            cents: cents,
+            diameter: diameter,
+            edgeDepth: plateEdgeDepth(for: cents) * scale,
+            pose: .tray
+        )
+        .formShadow(elevation: .control)
+        .compositingGroup()
+        .scaleEffect(1 - depth * 0.14)
+        .offset(x: diameter * depth * 0.08, y: -diameter * depth * 0.05)
+        .opacity(1 - (1 - reveal) * (1 - reveal))
+        .animation(shouldAnimate ? .smooth(duration: 0.3) : nil, value: inTransit)
+        // Measure the slot, independent of the plate moving forward in it.
+        .frame(height: sourcePlateStageHeight * scale)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .named(Self.coordinateSpaceName))
+        } action: { trayPlateFrames[cents] = $0 }
     }
 
     private var clearButton: some View {
@@ -244,7 +228,7 @@ struct WeightPlatePicker: View {
         .accessibilityLabel("Clear weight")
         .accessibilityHint("Removes all plates from the stack")
         .accessibilityIdentifier("setLogging.weightPicker.clearButton")
-        .disabled(placedPlates.isEmpty || interactionIsLocked)
+        .disabled(stack.plates.isEmpty || interactionIsLocked)
     }
 
     private var weightDropZone: some View {
@@ -289,10 +273,12 @@ struct WeightPlatePicker: View {
                 VStack {
                     Spacer()
                     HStack(spacing: 8) {
-                        Text("\(WeightDisplayFormatter.string(fromCents: totalCents)) lb")
+                        Text("\(WeightDisplayFormatter.string(fromCents: stack.totalCents)) lb")
                             .font(.headline.weight(.bold).monospacedDigit())
                             .foregroundStyle(.primary)
                             .monospacedDigit()
+                            .contentTransition(.numericText(value: stack.pounds))
+                            .animation(shouldAnimate ? .smooth(duration: 0.26) : nil, value: stack.totalCents)
 
                         Spacer(minLength: 12)
 
@@ -304,7 +290,7 @@ struct WeightPlatePicker: View {
                         .lineLimit(1)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Selected weight")
-                        .accessibilityValue(WeightDisplayFormatter.string(fromCents: totalCents))
+                        .accessibilityValue(WeightDisplayFormatter.string(fromCents: stack.totalCents))
                         .accessibilityIdentifier("setLogging.weightPicker.total")
                 }
                 .padding(.horizontal, FormLayoutMetrics.screenMargin)
@@ -316,18 +302,16 @@ struct WeightPlatePicker: View {
                     style: .continuous
                 )
             )
-            .background {
-                GeometryReader { dropProxy in
-                    Color.clear.preference(
-                        key: PlateDropZoneFramePreferenceKey.self,
-                        value: dropProxy.frame(in: .named(Self.coordinateSpaceName))
-                    )
-                }
-            }
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .named(Self.coordinateSpaceName))
+            } action: { dropZoneFrame = $0 }
         }
         .frame(height: dropZoneHeight)
         .overlay {
-            WorkoutFormEditorBorder(cornerRadius: FormLayoutMetrics.cardCornerRadius)
+            RoundedRectangle(cornerRadius: FormLayoutMetrics.cardCornerRadius, style: .continuous)
+                .strokeBorder(FormPalette.hairline(for: colorScheme), lineWidth: 1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -335,21 +319,21 @@ struct WeightPlatePicker: View {
     private func plateStack(in size: CGSize) -> some View {
         let centerX = size.width / 2
         let bottomPlateY = size.height - stackBottomInset
-        let visiblePlates = Array(placedPlates.suffix(3))
+        let visiblePlates = Array(stack.plates.suffix(3))
         let widestVisiblePlate = visiblePlates
             .map { plateDiameter(for: $0.cents) }
             .max() ?? 0
 
         ZStack {
-            if !visiblePlates.isEmpty {
+            if visiblePlates.contains(where: { !isArriving($0.id) }) {
                 Ellipse()
-                    .fill(Color.black.opacity(colorScheme == .dark ? 0.42 : 0.22))
+                    .fill(Color.black.opacity(colorScheme == .dark ? 0.26 : 0.12))
                     .frame(
-                        width: widestVisiblePlate * 1.52,
+                        width: widestVisiblePlate * WeightPlatePose.stacked.presentationScale(for: dynamicTypeSize) * 0.96,
                         height: max(14, widestVisiblePlate * 0.18)
                     )
                     .blur(radius: 8)
-                    .position(x: centerX, y: bottomPlateY + 17)
+                    .position(x: centerX, y: bottomPlateY)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -362,13 +346,13 @@ struct WeightPlatePicker: View {
                     pose: .stacked
                 )
                     .opacity(
-                        landingPlateID == plate.id
+                        landingPlateID == plate.id || isArriving(plate.id)
                             ? 0
                             : (isDraggingStackPlate(plate.id) ? 0 : 1)
                     )
                     .position(
                         x: centerX,
-                        y: bottomPlateY - CGFloat(index) * stackVerticalStep
+                        y: size.height - stackInset(at: index, in: visiblePlates)
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -383,24 +367,19 @@ struct WeightPlatePicker: View {
                     .accessibilityAction(.default) {
                         removePlate(id: plate.id)
                     }
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
             }
 
         }
     }
 
-    private var totalCents: Int {
-        placedPlates.reduce(0) { $0 + $1.cents }
-    }
-
     private var plateCountSummary: String {
-        let plateLabel = placedPlates.count == 1 ? "PLATE" : "PLATES"
-        return "\(placedPlates.count) \(plateLabel.lowercased())"
+        let plateLabel = stack.plates.count == 1 ? "plate" : "plates"
+        return "\(stack.plates.count) \(plateLabel)"
     }
 
     private var stackAccessibilityValue: String {
-        let plateLabel = placedPlates.count == 1 ? "plate" : "plates"
-        return "\(WeightDisplayFormatter.string(fromCents: totalCents)) pounds, \(placedPlates.count) \(plateLabel)"
+        "\(WeightDisplayFormatter.string(fromCents: stack.totalCents)) pounds, \(plateCountSummary)"
     }
 
     private var dropZoneIsTargeted: Bool {
@@ -425,15 +404,13 @@ struct WeightPlatePicker: View {
     private func dragGesture(cents: Int, origin: PlateDragOrigin) -> some Gesture {
         DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.coordinateSpaceName))
             .onChanged { value in
-                let isFirstDragUpdate = activeDrag == nil
-                if isFirstDragUpdate {
+                if activeDrag == nil {
                     beginActiveDrag(cents: cents, origin: origin)
                 }
                 guard activeDrag?.origin == origin,
                       activeDrag?.cents == cents,
                       activeDrag?.acceptsGestureUpdates == true
                 else { return }
-                guard !isFirstDragUpdate else { return }
                 if let sourceLocation = activeDrag?.sourceLocation {
                     activeDrag?.location = CGPoint(
                         x: sourceLocation.x + value.translation.width,
@@ -478,6 +455,7 @@ struct WeightPlatePicker: View {
         guard activeDrag == nil else { return }
         onInteractionChanged(true)
         let token = origin.plateID ?? UUID()
+        transfers.removeAll { $0.plate.id == token }
         let sourceLocation = origin.isTray
             ? trayLocation(for: cents)
             : stackLocation(for: token)
@@ -490,7 +468,6 @@ struct WeightPlatePicker: View {
             sourceLocation: sourceLocation,
             location: sourceLocation,
             pose: origin.isTray ? .tray : .stacked,
-            hidesTraySource: origin.isTray,
             acceptsGestureUpdates: true
         )
 
@@ -498,7 +475,7 @@ struct WeightPlatePicker: View {
             guard activeDrag?.id == token,
                   activeDrag?.acceptsGestureUpdates == true
             else { return }
-            withAnimation(shouldAnimate ? .spring(response: 0.19, dampingFraction: 0.9) : nil) {
+            withAnimation(shouldAnimate ? .smooth(duration: 0.23) : nil) {
                 activeDrag?.pose = .dragging
             }
         }
@@ -506,14 +483,64 @@ struct WeightPlatePicker: View {
 
     private func addTappedPlate(cents: Int) {
         guard !interactionIsLocked else { return }
-        addPlate(cents: cents)
+        let plate = PlacedWeightPlate(cents: cents)
+        // Log taps immediately. Each plate owns just its visual transfer, so a
+        // second tap never waits for the first to land or writes to a later set.
+        if canShowTransfer(cents) {
+            transfers.append(PlateTransfer(plate: plate, removingFrom: nil))
+        }
+        withAnimation(shouldAnimate ? .smooth(duration: 0.25) : nil) {
+            apply(.addition(plate))
+        }
+        let visibleIDs = stack.plates.suffix(3).map(\.id)
+        transfers.removeAll { $0.isAddition && !visibleIDs.contains($0.plate.id) }
+        if !isArriving(plate.id) { placementFeedback.impactOccurred(intensity: 0.9) }
+    }
+
+    private func canShowTransfer(_ cents: Int) -> Bool {
+        shouldAnimate && WeightPlateStack.denominations.contains(cents)
+    }
+
+    private func isArriving(_ id: UUID) -> Bool {
+        transfers.contains { $0.isAddition && $0.plate.id == id }
+    }
+
+    private func transferView(_ transfer: PlateTransfer) -> some View {
+        let cents = transfer.plate.cents
+        let trayScale = min(1, sourceCardScale(for: pickerSize.width - pickerHorizontalPadding * 2))
+        return MovingPlate(
+            cents: cents,
+            diameter: plateDiameter(for: cents),
+            edgeDepth: plateEdgeDepth(for: cents),
+            trayScale: trayScale,
+            tray: trayLocation(for: cents),
+            stack: transfer.removingFrom ?? stackLocation(for: transfer.plate.id),
+            adding: transfer.isAddition,
+            progress: transfer.progress
+        )
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .transition(.identity)
+        .task {
+            // Mount at the source before starting the first animated transaction.
+            await Task.yield()
+            guard !Task.isCancelled,
+                  let index = transfers.firstIndex(where: { $0.id == transfer.id }) else { return }
+            withAnimation(.linear(duration: transfer.isAddition ? 0.48 : 0.4)) {
+                transfers[index].progress = 1
+            } completion: {
+                guard transfers.contains(where: { $0.id == transfer.id }) else { return }
+                transfers.removeAll { $0.id == transfer.id }
+                placementFeedback.impactOccurred(intensity: transfer.isAddition ? 0.9 : 0.65)
+            }
+        }
     }
 
     private func landActiveTrayPlate(cents: Int) {
         guard let activeDrag, activeDrag.origin.isTray else { return }
         let token = activeDrag.id
         let plate = PlacedWeightPlate(id: token, cents: cents)
-        let projectedPlates = placedPlates + [plate]
+        let projectedPlates = stack.plates + [plate]
 
         pendingMutation = .addition(plate)
         setTargeted(false)
@@ -529,7 +556,7 @@ struct WeightPlatePicker: View {
 
     private func returnActiveStackPlateToTray(id: UUID, cents: Int) {
         guard let activeDrag, activeDrag.id == id,
-              placedPlates.contains(where: { $0.id == id })
+              stack.plates.contains(where: { $0.id == id })
         else { return }
 
         pendingMutation = .removal(id: id)
@@ -591,61 +618,43 @@ struct WeightPlatePicker: View {
             return
         }
 
-        let approachOffset: CGFloat = pose == .stacked ? -8 : 8
-        let approachLocation = CGPoint(x: location.x, y: location.y + approachOffset)
-
+        // Carry through to the target without stopping above it for a second animation.
+        let current = activeDrag?.location ?? location
+        let distance = hypot(current.x - location.x, current.y - location.y)
+        let duration = min(0.45, 0.34 + distance * 0.00065)
         withAnimation(
-            .smooth(duration: 0.22),
+            .spring(duration: duration, bounce: 0.035),
             completionCriteria: .logicallyComplete
         ) {
-            activeDrag?.location = approachLocation
-            activeDrag?.pose = .dragging
+            activeDrag?.location = location
+            activeDrag?.pose = pose
         } completion: {
             guard activeDrag?.id == token else { return }
-            if pose == .tray {
-                activeDrag?.hidesTraySource = true
-            }
-            withAnimation(
-                .spring(response: 0.2, dampingFraction: 0.9),
-                completionCriteria: .logicallyComplete
-            ) {
-                activeDrag?.location = location
-                activeDrag?.pose = pose
-            } completion: {
-                guard activeDrag?.id == token else { return }
-                completion()
-            }
+            completion()
         }
-    }
-
-    private func addPlate(cents: Int) {
-        let plate = PlacedWeightPlate(cents: cents)
-        placedPlates.append(plate)
-        updateBoundWeight()
-        placementFeedback.impactOccurred(intensity: 0.9)
     }
 
     private func removePlate(id: UUID) {
-        guard !interactionIsLocked else { return }
-        guard let index = placedPlates.firstIndex(where: { $0.id == id }) else { return }
-        _ = withAnimation(shouldAnimate ? .spring(response: 0.28, dampingFraction: 0.78) : nil) {
-            placedPlates.remove(at: index)
+        guard !interactionIsLocked, let plate = stack.plates.first(where: { $0.id == id }) else { return }
+        let animateReturn = canShowTransfer(plate.cents) && !isArriving(id)
+        transfers.removeAll { $0.plate.id == id }
+        if animateReturn {
+            transfers.append(PlateTransfer(plate: plate, removingFrom: stackLocation(for: id)))
         }
-        updateBoundWeight()
-        placementFeedback.impactOccurred(intensity: 0.72)
+        withAnimation(shouldAnimate ? .smooth(duration: 0.24) : nil) {
+            apply(.removal(id: id))
+        }
+        if !animateReturn { placementFeedback.impactOccurred(intensity: 0.72) }
     }
 
     private func clearPlates() {
         guard !interactionIsLocked else { return }
+        transfers.removeAll()
         withAnimation(shouldAnimate ? .easeOut(duration: 0.2) : nil) {
-            placedPlates.removeAll()
+            stack = WeightPlateStack()
         }
-        updateBoundWeight()
+        weightInLbs = stack.pounds
         placementFeedback.impactOccurred(intensity: 0.72)
-    }
-
-    private func updateBoundWeight() {
-        weightInLbs = Double(totalCents) / 100
     }
 
     private func commitPendingMutation(token: UUID) {
@@ -695,38 +704,26 @@ struct WeightPlatePicker: View {
     }
 
     private func apply(_ mutation: PendingPlateMutation) {
-        switch mutation {
-        case .addition(let plate):
-            guard !placedPlates.contains(where: { $0.id == plate.id }) else { return }
-            placedPlates.append(plate)
-        case .removal(let id):
-            guard let index = placedPlates.firstIndex(where: { $0.id == id }) else { return }
-            placedPlates.remove(at: index)
+        if stack.apply(mutation) {
+            weightInLbs = stack.pounds
         }
-        updateBoundWeight()
     }
 
-    private func rebuildPlateStack(from weight: Double) {
-        var remainingCents = Int((max(0, weight) * 100).rounded())
-        var rebuilt: [PlacedWeightPlate] = []
+    private func trayPlateReveal(for cents: Int, diameter: CGFloat, inTransit: Bool) -> CGFloat {
+        guard let drag = activeDrag, drag.cents == cents else { return inTransit ? 0.55 : 1 }
+        // At either endpoint the moving plate and its slot already match before
+        // the drag overlay is removed. The landing spring drives both together.
+        if drag.pose == .tray { return 0 }
+        if drag.pose == .stacked { return 1 }
+        guard shouldAnimate else { return drag.origin.isTray ? 0 : 1 }
 
-        for denomination in Self.denominations {
-            while remainingCents >= denomination, rebuilt.count < 40 {
-                rebuilt.append(PlacedWeightPlate(cents: denomination))
-                remainingCents -= denomination
-            }
-        }
-
-        if remainingCents > 0 {
-            rebuilt.append(PlacedWeightPlate(cents: remainingCents))
-        }
-
-        placedPlates = rebuilt
-    }
-
-    private func trayPlateOpacity(for cents: Int) -> Double {
-        guard let activeDrag, activeDrag.cents == cents else { return 1 }
-        return activeDrag.hidesTraySource ? 0 : 1
+        // Uncover the next plate in proportion to the actual pull. Reversing
+        // direction or dragging a plate back into the tray retraces the motion.
+        let tray = trayLocation(for: cents)
+        let distance = hypot(drag.location.x - tray.x, drag.location.y - tray.y)
+        let clearance = min(1, distance / diameter)
+        let amount = clearance * clearance * (3 - 2 * clearance)
+        return drag.origin.isTray ? amount * 0.62 : amount
     }
 
     private func isDraggingStackPlate(_ id: UUID) -> Bool {
@@ -752,11 +749,11 @@ struct WeightPlatePicker: View {
             return CGPoint(x: plateFrame.midX, y: plateFrame.midY)
         }
 
-        guard let index = Self.denominations.firstIndex(of: cents) else {
+        guard let index = WeightPlateStack.denominations.firstIndex(of: cents) else {
             return CGPoint(x: pickerSize.width / 2, y: fallbackTrayCenterY)
         }
         if !trayFrame.isEmpty {
-            let slotWidth = trayFrame.width / CGFloat(Self.denominations.count)
+            let slotWidth = trayFrame.width / CGFloat(WeightPlateStack.denominations.count)
             return CGPoint(
                 x: trayFrame.minX + slotWidth * (CGFloat(index) + 0.5),
                 y: trayFrame.midY
@@ -766,7 +763,7 @@ struct WeightPlatePicker: View {
         let pickerWidth = max(pickerSize.width, 320)
         let trayContentMinX = pickerHorizontalPadding
         let trayContentWidth = max(0, pickerWidth - trayContentMinX * 2)
-        let slotWidth = trayContentWidth / CGFloat(Self.denominations.count)
+        let slotWidth = trayContentWidth / CGFloat(WeightPlateStack.denominations.count)
         return CGPoint(
             x: trayContentMinX + slotWidth * (CGFloat(index) + 0.5),
             y: fallbackTrayCenterY
@@ -777,32 +774,36 @@ struct WeightPlatePicker: View {
         for id: UUID,
         in plates: [PlacedWeightPlate]? = nil
     ) -> CGPoint {
-        let visiblePlates = Array((plates ?? placedPlates).suffix(3))
+        let visiblePlates = Array((plates ?? stack.plates).suffix(3))
         let visibleIndex = visiblePlates.firstIndex(where: { $0.id == id })
             ?? max(0, visiblePlates.count - 1)
+        let inset = stackInset(at: visibleIndex, in: visiblePlates)
         if !dropZoneFrame.isEmpty {
-            return CGPoint(
-                x: dropZoneFrame.midX,
-                y: dropZoneFrame.maxY
-                    - stackBottomInset
-                    - CGFloat(visibleIndex) * stackVerticalStep
-            )
+            return CGPoint(x: dropZoneFrame.midX, y: dropZoneFrame.maxY - inset)
         }
 
         let pickerWidth = max(pickerSize.width, 320)
         return CGPoint(
             x: pickerWidth / 2,
-            y: max(0, pickerSize.height - stackBottomInset - fallbackStackBottomAdjustment)
-                - CGFloat(visibleIndex) * stackVerticalStep
+            y: max(0, pickerSize.height - inset - fallbackStackBottomAdjustment)
         )
     }
 
+    private func stackInset(at index: Int, in plates: [PlacedWeightPlate]) -> CGFloat {
+        let inset = stackBottomInset + CGFloat(index) * stackVerticalStep
+        guard plates.indices.contains(index) else { return inset }
+        // Keep the front rim visible when a wider plate sits on a narrower one.
+        let diameter = plateDiameter(for: plates[index].cents)
+        let widest = plates[index...].map { plateDiameter(for: $0.cents) }.max() ?? diameter
+        return inset - WeightPlatePose.stacked.projectedRadius(diameter: widest - diameter, typeSize: dynamicTypeSize)
+    }
+
     private var dropSurfaceColor: Color {
-        WorkoutFormHardware.moldedSurface(for: colorScheme)
+        FormPalette.molded(for: colorScheme)
     }
 
     private var compactLayout: Bool {
-        verticalSizeClass == .compact
+        editorHeight < SetLoggingEditorMetrics.standardHeight
     }
 
     private var pickerHorizontalPadding: CGFloat {
@@ -850,12 +851,12 @@ struct WeightPlatePicker: View {
     }
 
     private var stackBottomInset: CGFloat {
-        if dynamicTypeSize.isAccessibilitySize && !compactLayout { return 84 }
+        if dynamicTypeSize.isAccessibilitySize && !compactLayout { return 71 }
         return compactLayout ? 44 : 52
     }
 
     private var stackVerticalStep: CGFloat {
-        compactLayout ? 10 : 12
+        compactLayout || dynamicTypeSize.isAccessibilitySize ? 10 : 12
     }
 
     private var fallbackTrayCenterY: CGFloat {
@@ -882,17 +883,21 @@ struct WeightPlatePicker: View {
     }
 
     private func sourceCardScale(for availableWidth: CGFloat) -> CGFloat {
-        let totalSpacing: CGFloat = 6 * CGFloat(Self.denominations.count - 1)
-        let totalBaseWidth = Self.denominations.reduce(CGFloat.zero) {
+        let totalSpacing: CGFloat = 6 * CGFloat(WeightPlateStack.denominations.count - 1)
+        let totalBaseWidth = WeightPlateStack.denominations.reduce(CGFloat.zero) {
             $0 + sourceCardWidth(for: $1)
         }
         guard totalBaseWidth > 0 else { return 1 }
-        return max(0.82, (availableWidth - totalSpacing) / totalBaseWidth)
+        // Narrow split panes must fit all four plates. Scale the illustrations
+        // with their cards, while keeping the smallest card a full touch target.
+        let smallestCardWidth = WeightPlateStack.denominations.map { sourceCardWidth(for: $0) }.min() ?? 74
+        let minimumScale = FormLayoutMetrics.minimumHitTarget / smallestCardWidth
+        return max(minimumScale, (availableWidth - totalSpacing) / totalBaseWidth)
     }
 
     private var sourcePlateStageHeight: CGFloat {
         (plateDiameter(for: 4_500) + plateEdgeDepth(for: 4_500))
-            * WeightPlatePose.tray.presentationScale
+            * WeightPlatePose.tray.presentationScale(for: dynamicTypeSize)
     }
 
     private func plateDiameter(for cents: Int) -> CGFloat {
@@ -923,13 +928,57 @@ struct WeightPlatePicker: View {
     }
 }
 
-private struct PlacedWeightPlate: Identifiable, Equatable {
-    let id: UUID
-    let cents: Int
+private struct PlateTransfer: Identifiable {
+    let id = UUID()
+    let plate: PlacedWeightPlate
+    let removingFrom: CGPoint?
+    var progress: CGFloat = 0
 
-    init(id: UUID = UUID(), cents: Int) {
-        self.id = id
-        self.cents = cents
+    var isAddition: Bool { removingFrom == nil }
+}
+
+private struct MovingPlate: View, Animatable {
+    let cents: Int
+    let diameter: CGFloat
+    let edgeDepth: CGFloat
+    let trayScale: CGFloat
+    let tray: CGPoint
+    var stack: CGPoint
+    let adding: Bool
+    var progress: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGPoint.AnimatableData> {
+        get { AnimatablePair(progress, stack.animatableData) }
+        set {
+            progress = newValue.first
+            stack.animatableData = newValue.second
+        }
+    }
+
+    private func ease(_ value: CGFloat) -> CGFloat {
+        let t = min(max(value, 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    var body: some View {
+        // Follow the same arc in reverse on removal. The rim turns toward the
+        // viewer before the face pitches down onto the stack.
+        let t = adding ? min(progress / 0.86, 1) : 1 - progress
+        let travel = ease(t)
+        let arc = 4 * travel * (1 - travel)
+        let height = min(58, max(22, (stack.y - tray.y) * 0.39))
+        let pose = WeightPlatePose(
+            trayAmount: 1 - ease(t / 0.54),
+            stackAmount: ease((t - 0.22) / 0.78)
+        )
+        let settle = adding ? sin(.pi * max(0, (progress - 0.86) / 0.14)) : 0
+        let x = tray.x + (stack.x - tray.x) * travel
+        let y = tray.y + (stack.y - tray.y) * travel - height * arc + 1.25 * settle
+        let scale = 1 - (1 - trayScale) * pose.trayAmount
+        WeightPlate3D(cents: cents, diameter: diameter, edgeDepth: edgeDepth, pose: pose)
+            .scaleEffect(scale)
+            .rotationEffect(.degrees((stack.x - tray.x) * 0.045 * arc))
+            .position(x: x, y: y)
     }
 }
 
@@ -955,420 +1004,7 @@ private struct ActivePlateDrag {
     let sourceLocation: CGPoint
     var location: CGPoint
     var pose: WeightPlatePose
-    var hidesTraySource: Bool
     var acceptsGestureUpdates: Bool
-}
-
-private enum PendingPlateMutation {
-    case addition(PlacedWeightPlate)
-    case removal(id: UUID)
-
-    var isAddition: Bool {
-        if case .addition = self { return true }
-        return false
-    }
-}
-
-private enum WeightPlatePose: Equatable {
-    case dragging
-    case tray
-    case stacked
-
-    var pitch: Double {
-        switch self {
-        case .dragging, .tray: return 0
-        case .stacked: return 71
-        }
-    }
-
-    var yaw: Double {
-        switch self {
-        case .tray: return -45
-        case .dragging, .stacked: return 0
-        }
-    }
-
-    var edgeOffset: CGSize {
-        switch self {
-        case .tray: return CGSize(width: 0.9, height: 0.12)
-        case .dragging: return CGSize(width: 0, height: 0.2)
-        case .stacked: return CGSize(width: 0, height: 0.72)
-        }
-    }
-
-    var presentationScale: CGFloat {
-        switch self {
-        case .tray: return 0.93
-        case .dragging: return 1.01
-        case .stacked: return 1.58
-        }
-    }
-
-    var opticalWidthScale: CGFloat {
-        switch self {
-        case .tray: return 1.22
-        case .dragging, .stacked: return 1
-        }
-    }
-
-    var shadowElevation: FormShadowElevation? {
-        switch self {
-        case .dragging: return .floating
-        case .tray: return .control
-        case .stacked: return nil
-        }
-    }
-}
-
-private struct PlateTrayFramePreferenceKey: PreferenceKey {
-    static var defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        value = nextValue()
-    }
-}
-
-private struct TrayPlateFramesPreferenceKey: PreferenceKey {
-    static var defaultValue: [Int: CGRect] = [:]
-
-    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-private struct PlateDropZoneFramePreferenceKey: PreferenceKey {
-    static var defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        value = nextValue()
-    }
-}
-
-private struct WeightPlate3D: View {
-    let cents: Int
-    let diameter: CGFloat
-    let edgeDepth: CGFloat
-    let pose: WeightPlatePose
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        ZStack {
-            CircularPlateShape()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            colorScheme == .dark
-                                ? Color(red: 0.19, green: 0.198, blue: 0.2)
-                                : Color(red: 0.17, green: 0.178, blue: 0.18),
-                            Color(red: 0.07, green: 0.073, blue: 0.074),
-                            Color(red: 0.025, green: 0.027, blue: 0.028),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay {
-                    CircularPlateShape()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    .white.opacity(
-                                        pose == .stacked
-                                            ? 0.48
-                                            : (colorScheme == .dark ? 0.2 : 0.14)
-                                    ),
-                                    .black.opacity(pose == .stacked ? 0.66 : 0.78),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                }
-                .offset(
-                    x: edgeDepth * pose.edgeOffset.width,
-                    y: edgeDepth * pose.edgeOffset.height
-                )
-
-            CircularPlateShape()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            colorScheme == .dark
-                                ? Color(red: 0.225, green: 0.232, blue: 0.234)
-                                : Color(red: 0.205, green: 0.211, blue: 0.213),
-                            colorScheme == .dark
-                                ? Color(red: 0.15, green: 0.155, blue: 0.157)
-                                : Color(red: 0.14, green: 0.145, blue: 0.147),
-                            colorScheme == .dark
-                                ? Color(red: 0.09, green: 0.094, blue: 0.096)
-                                : Color(red: 0.082, green: 0.086, blue: 0.088),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-
-            CircularPlateShape()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            .white.opacity(colorScheme == .dark ? 0.095 : 0.075),
-                            .clear,
-                            .black.opacity(0.16),
-                        ],
-                        center: UnitPoint(x: 0.3, y: 0.22),
-                        startRadius: 2,
-                        endRadius: diameter * 0.72
-                    )
-                )
-
-            RubberPlateTexture(seed: cents)
-                .clipShape(CircularPlateShape().inset(by: diameter * 0.035))
-                .opacity(colorScheme == .dark ? 0.42 : 0.5)
-
-            CircularPlateShape()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            .white.opacity(
-                                pose == .stacked
-                                    ? 0.58
-                                    : (colorScheme == .dark ? 0.34 : 0.27)
-                            ),
-                            .white.opacity(pose == .stacked ? 0.17 : 0.08),
-                            .black.opacity(pose == .stacked ? 0.62 : 0.72),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: max(1.15, diameter * 0.018)
-                )
-                .padding(diameter * 0.025)
-
-            CircularPlateShape()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            .white.opacity(
-                                pose == .stacked
-                                    ? 0.3
-                                    : (colorScheme == .dark ? 0.15 : 0.12)
-                            ),
-                            .black.opacity(0.5),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: max(0.8, diameter * 0.012)
-                )
-                .padding(diameter * 0.105)
-
-            CircularPlateShape()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.black.opacity(0.46),
-                            Color.white.opacity(colorScheme == .dark ? 0.1 : 0.075),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: max(0.8, diameter * 0.015)
-                )
-                .padding(diameter * 0.19)
-
-            MoldedPlateMarkings(
-                value: WeightDisplayFormatter.string(fromCents: cents),
-                diameter: diameter,
-                emphasized: pose == .stacked
-            )
-
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                colorScheme == .dark
-                                    ? WorkoutFormHardware.aluminum.opacity(0.9)
-                                    : WorkoutFormHardware.aluminum.opacity(0.82),
-                                Color(white: 0.24),
-                                colorScheme == .dark
-                                    ? Color(white: 0.5)
-                                    : Color(white: 0.44),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [.white.opacity(0.4), .black.opacity(0.68)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.9
-                            )
-                    }
-                    .formShadow(elevation: .contact)
-
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color(white: 0.09), Color(white: 0.012)],
-                            center: UnitPoint(x: 0.42, y: 0.37),
-                            startRadius: 1,
-                            endRadius: diameter * 0.1
-                        )
-                    )
-                    .frame(width: diameter * 0.145, height: diameter * 0.145)
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [.black.opacity(0.8), .white.opacity(0.24)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.9
-                            )
-                    }
-            }
-                .frame(width: diameter * 0.295, height: diameter * 0.295)
-        }
-        .frame(width: diameter, height: diameter)
-        .frame(width: diameter + edgeDepth, height: diameter + edgeDepth)
-        .compositingGroup()
-        .scaleEffect(pose.presentationScale)
-        .scaleEffect(x: pose.opticalWidthScale, y: 1)
-        .rotation3DEffect(
-            .degrees(pose.yaw),
-            axis: (x: 0, y: 1, z: 0),
-            anchor: .center,
-            perspective: 0.32
-        )
-        .rotation3DEffect(
-            .degrees(pose.pitch),
-            axis: (x: 1, y: 0, z: 0),
-            anchor: .center,
-            perspective: 0.32
-        )
-        .formShadow(elevation: pose.shadowElevation)
-    }
-}
-
-private struct CircularPlateShape: InsettableShape {
-    private var insetAmount: CGFloat = 0
-
-    func path(in rect: CGRect) -> Path {
-        let side = min(rect.width, rect.height) - insetAmount * 2
-        guard side > 0 else { return Path() }
-
-        let circleRect = CGRect(
-            x: rect.midX - side / 2,
-            y: rect.midY - side / 2,
-            width: side,
-            height: side
-        )
-        return Path(ellipseIn: circleRect)
-    }
-
-    func inset(by amount: CGFloat) -> CircularPlateShape {
-        var shape = self
-        shape.insetAmount += amount
-        return shape
-    }
-}
-
-private struct RubberPlateTexture: View {
-    let seed: Int
-
-    var body: some View {
-        Canvas { context, size in
-            for index in 0..<48 {
-                let xValue = (index * 37 + seed / 25) % 101
-                let yValue = (index * 61 + seed / 10) % 103
-                let x = CGFloat(xValue) / 100 * size.width
-                let y = CGFloat(yValue) / 102 * size.height
-                let dotSize = 0.55 + CGFloat((index + seed) % 3) * 0.2
-                let color = index.isMultiple(of: 4)
-                    ? Color.white.opacity(0.08)
-                    : Color.black.opacity(0.13)
-                context.fill(
-                    Path(
-                        ellipseIn: CGRect(
-                            x: x - dotSize / 2,
-                            y: y - dotSize / 2,
-                            width: dotSize,
-                            height: dotSize
-                        )
-                    ),
-                    with: .color(color)
-                )
-            }
-
-            for index in 0..<2 {
-                let startX = CGFloat((index * 29 + seed / 50) % 83) / 100 * size.width
-                let startY = CGFloat((index * 47 + seed / 20) % 89) / 100 * size.height
-                var scratch = Path()
-                scratch.move(to: CGPoint(x: startX, y: startY))
-                scratch.addLine(
-                    to: CGPoint(
-                        x: min(size.width, startX + size.width * 0.09),
-                        y: min(size.height, startY + size.height * 0.025)
-                    )
-                )
-                context.stroke(
-                    scratch,
-                    with: .color(Color.white.opacity(0.055)),
-                    lineWidth: 0.5
-                )
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct MoldedPlateMarkings: View {
-    let value: String
-    let diameter: CGFloat
-    let emphasized: Bool
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(spacing: 0) {
-            marking(size: max(7.5, diameter * 0.115))
-            Spacer(minLength: 0)
-            marking(size: max(8.5, diameter * 0.16))
-        }
-        .frame(width: diameter * 0.56, height: diameter * 0.7)
-        .accessibilityHidden(true)
-    }
-
-    private func marking(size: CGFloat) -> some View {
-        Text(value)
-            .font(
-                .system(size: size, weight: .heavy, design: .rounded)
-                    .monospacedDigit()
-            )
-            .foregroundStyle(
-                WorkoutFormHardware.bone.opacity(
-                    emphasized
-                        ? (colorScheme == .dark ? 0.88 : 0.82)
-                        : (colorScheme == .dark ? 0.64 : 0.56)
-                )
-            )
-            .shadow(
-                color: .white.opacity(emphasized ? 0.24 : 0.14),
-                radius: 0,
-                x: -0.55,
-                y: -0.55
-            )
-            .shadow(color: .black.opacity(0.82), radius: 0.55, x: 0.75, y: 0.85)
-    }
 }
 
 #Preview {

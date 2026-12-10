@@ -6,7 +6,7 @@
 //
 
 import SwiftUI
-import SwiftData
+import OSLog
 import UIKit
 
 @main
@@ -14,6 +14,8 @@ struct FitnessTrackerApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @AppStorage(AppAccentColor.storageKey) private var appAccentColorID = AppAccentColor.defaultAccent.rawValue
+    @State private var isStoreReady = false
+    @State private var showRetryError = false
     private let isUITestSession: Bool
     private let forceOnboardingForUITests: Bool
     private let completeOnboardingForUITests: Bool
@@ -22,9 +24,11 @@ struct FitnessTrackerApp: App {
         AppAccentColor.migrateStoredValueIfNeeded()
         let launchArguments = ProcessInfo.processInfo.arguments
         let environment = ProcessInfo.processInfo.environment
-        let shouldResetForUITests = launchArguments.contains("UI_TEST_RESET")
         #if DEBUG
+        let shouldResetForUITests = launchArguments.contains("UI_TEST_RESET")
         if shouldResetForUITests {
+            WorkoutStopwatchLiveActivityController.shared.resetForUITests()
+            ExerciseIcon.resetChoicesForUITests()
             UserDefaults.standard.set(
                 AppAccentColor.defaultAccent.rawValue,
                 forKey: AppAccentColor.storageKey
@@ -45,6 +49,8 @@ struct FitnessTrackerApp: App {
                 )
             }
         }
+        #else
+        let shouldResetForUITests = false
         #endif
         self.forceOnboardingForUITests = launchArguments.contains("UI_TEST_FORCE_ONBOARDING")
         self.completeOnboardingForUITests = launchArguments.contains("UI_TEST_COMPLETE_ONBOARDING")
@@ -57,20 +63,42 @@ struct FitnessTrackerApp: App {
         } else if completeOnboardingForUITests {
             UserDefaults.standard.set(true, forKey: "hasCompletedOnboarding")
         }
-        #if DEBUG
-        Container.shared.registerSingleton(ExerciseService.self) {
-            ExerciseService(resetData: shouldResetForUITests)
-        }
-        #else
-        Container.shared.registerSingleton(ExerciseService.self) { ExerciseService() }
-        #endif
         Container.shared.registerSingleton(HealthKitManager.self) { HealthKitManager() }
         BackgroundSyncManager.shared.register()
+        _isStoreReady = State(initialValue: Self.openWorkoutStore(resetData: shouldResetForUITests))
     }
+
+    private static func openWorkoutStore(resetData: Bool = false) -> Bool {
+        do {
+            let service = try ExerciseService(resetData: resetData)
+            Container.shared.registerSingleton(ExerciseService.self) { service }
+            BackgroundSyncManager.shared.exerciseService = service
+            return true
+        } catch {
+            Logger().error("Could not open workout history: \(String(describing: error), privacy: .private)")
+            return false
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
-                if shouldShowOnboarding && (!isUITestSession || forceOnboardingForUITests) {
+                if !isStoreReady {
+                    ContentUnavailableView {
+                        Label("Workout history unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                    } description: {
+                        Text("The app couldn’t open your workout history. Try again in a moment.")
+                    } actions: {
+                        Button("Try Again") {
+                            isStoreReady = Self.openWorkoutStore()
+                            showRetryError = !isStoreReady
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .alert("Workout history is still unavailable", isPresented: $showRetryError) {
+                        Button("OK", role: .cancel) {}
+                    }
+                } else if shouldShowOnboarding && (!isUITestSession || forceOnboardingForUITests) {
                     OnboardingView(accentColor: AppAccentColor.fromStoredValue(appAccentColorID).color) {
                         hasCompletedOnboarding = true
                     }
@@ -78,6 +106,9 @@ struct FitnessTrackerApp: App {
                     ExercisesListView()
                 }
             }
+            // Custom shapes and charts read Color.accentColor, while native
+            // controls read tint. Keep both on the user's selected finish.
+            .accentColor(AppAccentColor.fromStoredValue(appAccentColorID).color)
             .tint(AppAccentColor.fromStoredValue(appAccentColorID).color)
             .preferredColorScheme(uiTestColorScheme)
             .dynamicTypeSize(uiTestDynamicTypeRange)
@@ -90,6 +121,7 @@ struct FitnessTrackerApp: App {
                 FormShadowInteractionModel.shared.reset(animated: false)
             }
 
+            guard isStoreReady else { return }
             if newPhase == .background {
                 BackgroundSyncManager.shared.schedule()
             } else if newPhase == .active {

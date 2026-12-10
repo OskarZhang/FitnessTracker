@@ -1,5 +1,18 @@
+import Combine
 import SwiftUI
 import SwiftUIIntrospect
+
+private final class SearchContext: ObservableObject {
+
+    @Published var searchText: String = ""
+    @Published var debouncedSearchText: String = ""
+
+    init() {
+        $searchText
+            .debounce(for: .seconds(0.3), scheduler: RunLoop.main)
+            .assign(to: &$debouncedSearchText)
+    }
+}
 
 struct ExercisePickerView: View {
     @ObservedObject var viewModel: AddWorkoutViewModel
@@ -77,12 +90,16 @@ struct ExercisePickerView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .accessibilityIdentifier("addWorkout.suggestionsList")
             }
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .navigationTitle("Exercises")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { isPresented = false }
+                Button { isPresented = false } label: {
+                    Label("Close", systemImage: "xmark")
+                }
                     .accessibilityLabel("Close exercise picker")
                     .accessibilityIdentifier("addWorkout.closeButton")
             }
@@ -105,11 +122,19 @@ struct ExercisePickerView: View {
     private func exerciseButton(name: String, isNew: Bool) -> some View {
         Button { select(name) } label: {
             HStack(spacing: 12) {
-                Image(systemName: isNew ? "plus" : "dumbbell.fill")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 32, height: 32)
-                    .accessibilityHidden(true)
+                Group {
+                    if isNew {
+                        Image(systemName: "plus")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        ExerciseIcon(name: name)
+                            .foregroundStyle(Color.primary.opacity(0.84))
+                            .padding(2)
+                    }
+                }
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(isNew ? "Create \(name)" : name)
                         .font(.body.weight(.semibold))

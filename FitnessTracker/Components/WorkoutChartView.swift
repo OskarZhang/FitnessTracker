@@ -15,22 +15,27 @@ struct WorkoutChartView: View {
         self.exerciseService = Container.shared.resolve(ExerciseService.self)
     }
 
-    private var history: [Exercise] {
-        exerciseService.exercises.filter { $0.name == exerciseName && $0.type == .strength && !$0.orderedStrengthSets.isEmpty }.sorted { $0.date < $1.date }
+    private func chartRange(firstSession: Date?) -> ClosedRange<Date> {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        let end = calendar.date(byAdding: .day, value: 1, to: today) ?? today
+        let start: Date
+        if range == .all, let firstSession {
+            start = calendar.date(byAdding: .day, value: -1, to: firstSession) ?? firstSession
+        } else {
+            start = calendar.date(byAdding: .day, value: range == .quarter ? -90 : -30, to: end) ?? today
+        }
+        return min(start, today)...end
     }
-
-    private var dateRange: ClosedRange<Date> {
-        let end = Calendar.current.startOfDay(for: Date()).addingTimeInterval(24 * 3600)
-        let days = range == .quarter ? 90 : 30
-        let start = range == .all
-            ? (history.first?.date ?? end.addingTimeInterval(-30 * 86400)).addingTimeInterval(-86400)
-            : Calendar.current.date(byAdding: .day, value: -days, to: end)!
-        return min(start, end.addingTimeInterval(-86400))...end
-    }
-
-    private var visibleHistory: [Exercise] { history.filter { dateRange.contains($0.date) } }
 
     var body: some View {
+        // ExerciseService already maintains newest-first order.
+        let history = exerciseService.exercises.reversed().filter {
+            $0.name == exerciseName && $0.type == .strength && !$0.orderedStrengthSets.isEmpty
+        }
+        let dateRange = chartRange(firstSession: history.first?.date)
+        let visibleHistory = history.filter { dateRange.contains($0.date) }
+
         VStack(alignment: .leading, spacing: 16) {
             ViewThatFits(in: .horizontal) {
                 HStack {
@@ -68,15 +73,16 @@ struct WorkoutChartView: View {
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 Chart(visibleHistory, id: \.id) { exercise in
-                    AreaMark(x: .value("Date", exercise.date), y: .value("Weight", exercise.maxWeight))
+                    let maxWeight = exercise.maxWeight
+                    AreaMark(x: .value("Date", exercise.date), y: .value("Weight", maxWeight))
                         .foregroundStyle(LinearGradient(colors: [Color.accentColor.opacity(0.16), .clear], startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("Date", exercise.date), y: .value("Weight", exercise.maxWeight))
+                    LineMark(x: .value("Date", exercise.date), y: .value("Weight", maxWeight))
                         .foregroundStyle(Color.accentColor)
                         .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    PointMark(x: .value("Date", exercise.date), y: .value("Weight", exercise.maxWeight))
+                    PointMark(x: .value("Date", exercise.date), y: .value("Weight", maxWeight))
                         .foregroundStyle(Color.accentColor).symbolSize(32)
                         .accessibilityLabel(exercise.date.formatted(date: .abbreviated, time: .omitted))
-                        .accessibilityValue("\(exercise.maxWeight.workoutWeightText) pounds")
+                        .accessibilityValue("\(maxWeight.workoutWeightText) pounds")
                 }
                 .chartXScale(domain: dateRange)
                 .chartXAxis {

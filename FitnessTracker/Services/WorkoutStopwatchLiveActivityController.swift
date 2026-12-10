@@ -5,16 +5,31 @@ import Foundation
 final class WorkoutStopwatchLiveActivityController {
     static let shared = WorkoutStopwatchLiveActivityController()
 
-    private var currentActivityID: String?
+    private var operationVersions: [UUID: Int] = [:]
 
     private init() {}
 
+    #if DEBUG
+    func resetForUITests() {
+        // ActivityKit can outlive the test process. Capture only the activities
+        // that existed at reset so later requests from this test stay intact.
+        let previousActivities = Activity<WorkoutStopwatchAttributes>.activities
+        Task {
+            for activity in previousActivities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+    #endif
+
     func restartStopwatch(
+        sessionID: UUID,
         exerciseName: String,
         completedSetCount: Int,
         startedAt: Date
     ) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let version = nextOperationVersion(for: sessionID)
 
         let content = ActivityContent(
             state: WorkoutStopwatchAttributes.ContentState(
@@ -25,42 +40,52 @@ final class WorkoutStopwatchLiveActivityController {
         )
 
         Task { @MainActor in
-            if let activity = currentActivity(for: exerciseName) {
+            guard operationVersions[sessionID] == version else { return }
+            if let activity = currentActivity(for: sessionID) {
                 await activity.update(content)
-                currentActivityID = activity.id
                 return
             }
 
+            // Old activities have no draft identity. Replace the matching
+            // legacy activity once rather than keeping a duplicate rest timer.
+            for activity in Activity<WorkoutStopwatchAttributes>.activities
+                where activity.attributes.sessionID == nil && activity.attributes.exerciseName == exerciseName {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+            guard operationVersions[sessionID] == version else { return }
+
             do {
-                let activity = try Activity.request(
-                    attributes: WorkoutStopwatchAttributes(exerciseName: exerciseName),
+                _ = try Activity.request(
+                    attributes: WorkoutStopwatchAttributes(exerciseName: exerciseName, sessionID: sessionID),
                     content: content,
                     pushType: nil
                 )
-                currentActivityID = activity.id
             } catch {
-                currentActivityID = nil
+                // The in-app rest timer remains available if the system cannot
+                // create another live activity.
             }
         }
     }
 
-    func stopStopwatch() {
+    func stopStopwatch(sessionID: UUID) {
+        _ = nextOperationVersion(for: sessionID)
         Task { @MainActor in
-            for activity in Activity<WorkoutStopwatchAttributes>.activities {
+            for activity in Activity<WorkoutStopwatchAttributes>.activities
+                where activity.attributes.sessionID == sessionID {
                 await activity.end(nil, dismissalPolicy: .immediate)
             }
-            currentActivityID = nil
         }
     }
 
-    private func currentActivity(for exerciseName: String) -> Activity<WorkoutStopwatchAttributes>? {
-        if let currentActivityID,
-           let activity = Activity<WorkoutStopwatchAttributes>.activities.first(where: { $0.id == currentActivityID }) {
-            return activity
+    private func currentActivity(for sessionID: UUID) -> Activity<WorkoutStopwatchAttributes>? {
+        Activity<WorkoutStopwatchAttributes>.activities.first {
+            $0.attributes.sessionID == sessionID
         }
+    }
 
-        return Activity<WorkoutStopwatchAttributes>.activities.first {
-            $0.attributes.exerciseName == exerciseName
-        }
+    private func nextOperationVersion(for sessionID: UUID) -> Int {
+        let version = (operationVersions[sessionID] ?? 0) + 1
+        operationVersions[sessionID] = version
+        return version
     }
 }

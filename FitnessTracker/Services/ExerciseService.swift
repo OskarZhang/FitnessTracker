@@ -4,24 +4,9 @@ import Combine
 
 class ExerciseService: ObservableObject {
 
-    static private let StartOfDayWorkoutToken: String = "StartOfDay"
-
-    
     private let modelContext: ModelContext
+    @Published private(set) var exercises: [Exercise] = []
 
-    private var transitions: [String: [String: Int]] = [:]
-    private var transitionProbabilities: [String: [String: Double]] = [:]
-    @Published var exercises: [Exercise] = []
-
-    private static func makeContainer() throws -> ModelContainer {
-        let schema = Schema(FitnessTrackerSchemaV2.models)
-        return try ModelContainer(
-            for: schema,
-            migrationPlan: FitnessTrackerMigrationPlan.self,
-            configurations: .init()
-        )
-    }
-    
     lazy var exerciseNamesFromCSV: [String] = {
         guard let url = Bundle.main.url(forResource: "strength_workout_names", withExtension: "csv") else {
             print("CSV file not found")
@@ -30,136 +15,59 @@ class ExerciseService: ObservableObject {
         do {
             let content = try String(contentsOf: url, encoding: .utf8)
             // Split by newlines, trim whitespace, and filter out empty lines
-            var lines = content.components(separatedBy: .newlines)
+            let lines = content.components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            lines.removeFirst() // remove column name
-            return lines
+            return Array(lines.dropFirst()) // Skip the column name.
         } catch {
             print("Error reading CSV: \(error)")
             return []
         }
     }()
 
-    #if DEBUG
-    init(resetData: Bool = false) {
-        let container = try! Self.makeContainer()
-        self.modelContext = ModelContext(container)
-        applyUITestResetIfNeeded(
-            resetData: resetData,
-            launchArguments: ProcessInfo.processInfo.arguments
-        )
-        finishInitialization()
-    }
-    #else
-    init() {
-        let container = try! Self.makeContainer()
-        self.modelContext = ModelContext(container)
-        finishInitialization()
-    }
-    #endif
-
-    private func finishInitialization() {
-        exercises = fetchWorkouts()
-        Task {
-            await buildTransitionProbabilityMatrix(data: exercises)
-        }
-    }
-
-    func groupedWorkouts(query: String = "") -> [(date: Date, exercises: [Exercise])] {
-        let groupedDict = Dictionary(grouping: exercises.filter({ exercise in
-            query.isEmpty || exercise.name.lowercased().contains(query)
-        })) { exercise in
-            Calendar.current.startOfDay(for: exercise.workoutDayReferenceDate)
-        }
-        // Sort the dates in descending order
-        let sortedDates = groupedDict.keys.sorted(by: >)
-        // Map the sorted dates to an array of tuples
-        let res = sortedDates.map { date in
-            (date: date, exercises: groupedDict[date]!)
-        }
-        return res
-    }
-
-    func groupedWorkoutSessions(query: String = "") -> [ExerciseDayGroup] {
-        groupedWorkouts(query: query).map { dayGroup in
-            ExerciseDayGroup(
-                date: dayGroup.date,
-                workouts: Self.makeWorkoutGroups(from: dayGroup.exercises)
+    convenience init(resetData: Bool = false) throws {
+        let store = WorkoutStore(originalURL: ModelConfiguration().url)
+        let (context, rows) = try store.open { url in
+            let container = try ModelContainer(
+                for: Schema(versionedSchema: FitnessTrackerSchemaV3.self),
+                migrationPlan: FitnessTrackerMigrationPlan.self,
+                configurations: ModelConfiguration(url: url)
             )
+            let context = ModelContext(container)
+            return (context, try Self.fetchWorkouts(in: context))
         }
-    }
-
-    private static func makeWorkoutGroups(from exercises: [Exercise]) -> [ExerciseWorkoutGroup] {
-        let sortedExercises = exercises.sorted { $0.date < $1.date }
-        var groups: [[Exercise]] = []
-
-        for exercise in sortedExercises {
-            guard var currentGroup = groups.popLast(),
-                  let firstExercise = currentGroup.first
-            else {
-                groups.append([exercise])
-                continue
-            }
-
-            let durationWithExercise = exercise.date.timeIntervalSince(firstExercise.effectiveStartedAt)
-            if durationWithExercise <= ExerciseWorkoutGroup.maximumWorkoutDuration {
-                currentGroup.append(exercise)
-                groups.append(currentGroup)
-            } else {
-                groups.append(currentGroup)
-                groups.append([exercise])
-            }
+        self.init(modelContext: context, exercises: rows)
+        #if DEBUG
+        if resetData {
+            try applyUITestReset(launchArguments: ProcessInfo.processInfo.arguments)
+            exercises = try Self.fetchWorkouts(in: context)
         }
-
-        return groups
-            .map { ExerciseWorkoutGroup(exercises: $0.sorted { $0.date > $1.date }) }
-            .sorted { $0.endDate > $1.endDate }
-    }
-    
-    func removeExerciseBulk(idSet: Set<UUID>) {
-        try? modelContext.delete(model: Exercise.self, where: #Predicate { exercise in
-            idSet.contains(exercise.id)
-        })
-        try? modelContext.save()
-        exercises = fetchWorkouts()   
+        #endif
     }
 
-    /// build a Markov Chain prediction matrix with exercise data
-    private func buildTransitionProbabilityMatrix(data: [Exercise]) async {
-        // Group exercises by date
+    convenience init(modelContext: ModelContext) throws {
+        self.init(modelContext: modelContext, exercises: try Self.fetchWorkouts(in: modelContext))
+    }
+
+    private init(modelContext: ModelContext, exercises: [Exercise]) {
+        self.modelContext = modelContext
+        self.exercises = exercises
+    }
+
+    func groupedWorkoutSessions() -> [ExerciseDayGroup] {
         let calendar = Calendar.current
-        let groupedByDate = Dictionary(grouping: data) { entry in
-            calendar.startOfDay(for: entry.date)
-        }
+        let days = Dictionary(grouping: exercises) { calendar.startOfDay(for: $0.workoutDayReferenceDate) }
+        return days.map { date, rows in
+            let sessions = Dictionary(grouping: rows) { $0.workoutSession?.id ?? $0.id }
+            let workouts = sessions.values.map { ExerciseWorkoutGroup(exercises: $0) }
+            return ExerciseDayGroup(date: date, workouts: workouts.sorted { $0.endDate > $1.endDate })
+        }.sorted { $0.date > $1.date }
+    }
 
-        // Calculate transitions
-        for (_, exercises) in groupedByDate {
-            let sortedExercises = exercises.sorted { $0.date < $1.date }
-
-            // allows us to also
-            let names = [""] + sortedExercises.map { $0.name }
-
-            for idx in 0..<(names.count - 1) {
-                let pair = (names[idx], names[idx + 1])
-                transitions[pair.0] = transitions[pair.0] ?? [:]
-                if let value = transitions[pair.0]?[pair.1] {
-                    transitions[pair.0]?[pair.1] = value + 1
-                } else {
-                    transitions[pair.0]?[pair.1] = 1
-                }
-            }
-        }
-
-        // Calculate probabilities
-        for (prevEx, nextExercises) in transitions {
-            let total = Double(nextExercises.values.reduce(0, +))
-            transitionProbabilities[prevEx] = [:]
-
-            for (nextEx, count) in nextExercises {
-                transitionProbabilities[prevEx]?[nextEx] = Double(count) / total
-            }
-        }
+    func removeExerciseBulk(idSet: Set<UUID>) throws {
+        let deleted = exercises.filter { idSet.contains($0.id) }
+        let remaining = exercises.filter { !idSet.contains($0.id) }
+        try commitChanges(remaining, affectedDates: deleted.map(\.workoutDayReferenceDate), deleting: deleted)
     }
 
     func getExerciseSuggestions(exerciseName: String) -> [String] {
@@ -171,53 +79,68 @@ class ExerciseService: ObservableObject {
     }
 
     func lastExerciseSession(matching name: String) -> Exercise? {
-        return exercises.filter { $0.name.lowercased() == name.lowercased()}.first
-    }
-
-    func hasExercise(on date: Date) -> Bool {
-        let calendar = Calendar.current
-        let targetDayStart = calendar.startOfDay(for: date)
-        let targetDayEnd = targetDayStart.advanced(by: 60 * 60 * 24)
-        let descriptor = FetchDescriptor<Exercise>(
-            predicate: #Predicate { exercise in
-                exercise.date < targetDayEnd && exercise.date >= targetDayStart
-            }
-        )
-
-        let count = (try? modelContext.fetchCount(descriptor)) ?? 0
-        return count > 0
+        exercises.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
     private func predictNextWorkout() -> [String] {
-        var lastWorkoutName: String = ExerciseService.StartOfDayWorkoutToken
-        if let mostRecentWorkout = exercises.first,
-           Calendar.current.isDateInToday(mostRecentWorkout.date) {
-            lastWorkoutName = mostRecentWorkout.name
+        // Count only transitions from the current exercise. A nil predecessor
+        // represents the first exercise of a day, including today's first pick.
+        let calendar = Calendar.current
+        let latest = exercises.first
+        let source = latest.flatMap { calendar.isDateInToday($0.date) ? $0.name : nil }
+        var counts: [String: Int] = [:]
+        var previous: Exercise?
+        for exercise in exercises.reversed() {
+            if let prior = previous, !calendar.isDate(prior.date, inSameDayAs: exercise.date) {
+                previous = nil
+            }
+            if previous?.name == source {
+                counts[exercise.name, default: 0] += 1
+            }
+            previous = exercise
         }
-        
-        let res = (transitionProbabilities[lastWorkoutName] ?? [:])
-            .sorted { $0.value > $1.value } // sort exercises by probability
-            .map { $0.key } // map to exercise name
+        let predictions = counts.sorted { lhs, rhs in
+            lhs.value == rhs.value ? lhs.key < rhs.key : lhs.value > rhs.value
+        }.map(\.key)
 
-        if res.count < 10 {
+        if predictions.count < 10 {
             var seenNames = Set<String>()
-            return (res + exercises.filter { $0.type == .strength }.map(\.name) + exerciseNamesFromCSV)
+            return (predictions + exercises.filter { $0.type == .strength }.map(\.name) + exerciseNamesFromCSV)
                 .filter { seenNames.insert($0.lowercased()).inserted }
         }
-        return res
+        return predictions
     }
 
-    func addExercise(_ exercise: Exercise) {
+    func addExercise(_ exercise: Exercise) throws {
         modelContext.insert(exercise)
-        exercises.insert(exercise, at: 0)
-        try? modelContext.save()
+        try commitChanges(exercises + [exercise], affectedDates: [exercise.workoutDayReferenceDate])
     }
 
-    func updateExercise(_ exercise: Exercise, sets: [StrengthSet], endedAt: Date) {
+    func updateExercise(_ exercise: Exercise, sets: [StrengthSet], endedAt: Date) throws {
+        let previousDate = exercise.workoutDayReferenceDate
         exercise.strengthSets = sets
         exercise.date = endedAt
-        try? modelContext.save()
-        exercises = fetchWorkouts()
+        try commitChanges(exercises, affectedDates: [previousDate, exercise.workoutDayReferenceDate])
+    }
+
+    private func commitChanges(_ updated: [Exercise], affectedDates: [Date], deleting deleted: [Exercise] = []) throws {
+        let calendar = Calendar.current
+        let days = Set(affectedDates.map { calendar.startOfDay(for: $0) })
+        let isAffected = { (row: Exercise) in days.contains(calendar.startOfDay(for: row.workoutDayReferenceDate)) }
+        let affected = updated.filter(isAffected)
+        // After travel, a stored session can straddle two local days. Never split or
+        // delete that session while some of its members are outside the working set.
+        let sessions = Set((affected + deleted).compactMap(\.workoutSession))
+        let crossesDays = sessions.contains { $0.exercises.contains { !isAffected($0) } }
+        WorkoutSession.reconcile(crossesDays ? updated : affected, removing: deleted, in: modelContext)
+        for exercise in deleted { modelContext.delete(exercise) }
+        do {
+            try modelContext.save()
+            exercises = updated.sorted { $0.date > $1.date }
+        } catch {
+            modelContext.rollback()
+            throw error
+        }
     }
 
     private func matchingWorkoutNames(exerciseName: String) -> [String] {
@@ -240,19 +163,17 @@ class ExerciseService: ObservableObject {
         return matches
     }
 
-    private func fetchWorkouts() -> [Exercise] {
+    private static func fetchWorkouts(in modelContext: ModelContext) throws -> [Exercise] {
         let descriptor = FetchDescriptor<Exercise>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        return (try? modelContext.fetch(descriptor)) ?? []
+        return try modelContext.fetch(descriptor)
     }
 
 }
 
 #if DEBUG
 private extension ExerciseService {
-    func applyUITestResetIfNeeded(resetData: Bool, launchArguments: [String]) {
-        guard resetData else { return }
-
-        resetAllDataForUITests()
+    func applyUITestReset(launchArguments: [String]) throws {
+        try resetAllDataForUITests()
         SetLoggingSessionStore.clear()
 
         if launchArguments.contains("UI_TEST_SEED_ORDERING") {
@@ -270,6 +191,9 @@ private extension ExerciseService {
         if launchArguments.contains("UI_TEST_SEED_DESIGN_AUDIT") {
             seedDesignAuditData()
         }
+
+        WorkoutSession.reconcile(try Self.fetchWorkouts(in: modelContext), in: modelContext)
+        try modelContext.save()
     }
 
     /// A repeatable, debug-only history for visual review and interaction tests.
@@ -319,16 +243,18 @@ private extension ExerciseService {
             durationInSeconds: 29 * 60,
             averageHeartRate: 142
         ))
-        try? modelContext.save()
     }
 
-    func resetAllDataForUITests() {
+    func resetAllDataForUITests() throws {
         let descriptor = FetchDescriptor<Exercise>()
-        guard let existing = try? modelContext.fetch(descriptor) else { return }
+        let existing = try modelContext.fetch(descriptor)
         for exercise in existing {
             modelContext.delete(exercise)
         }
-        try? modelContext.save()
+        for session in try modelContext.fetch(FetchDescriptor<WorkoutSession>()) {
+            modelContext.delete(session)
+        }
+        try modelContext.save()
     }
 
     func seedOrderingUITestData() {
@@ -342,7 +268,6 @@ private extension ExerciseService {
             ]
         )
         modelContext.insert(exercise)
-        try? modelContext.save()
     }
 
     func seedExistingBenchPressUITestData() {
@@ -354,7 +279,6 @@ private extension ExerciseService {
             ]
         )
         modelContext.insert(exercise)
-        try? modelContext.save()
     }
 
     func seedWorkoutDurationGroupsUITestData() {
@@ -381,16 +305,9 @@ private extension ExerciseService {
                     StrengthSetRecord(weightInLbs: 100, reps: 10),
                 ]
             )
-            exercise.startedAt = startedAt
             modelContext.insert(exercise)
         }
-
-        try? modelContext.save()
     }
-}
-#else
-private extension ExerciseService {
-    func applyUITestResetIfNeeded(resetData: Bool, launchArguments: [String]) {}
 }
 #endif
 
@@ -399,12 +316,9 @@ struct ExerciseDayGroup: Identifiable {
     let workouts: [ExerciseWorkoutGroup]
 
     var id: Date { date }
-    var exercises: [Exercise] { workouts.flatMap(\.exercises) }
 }
 
 struct ExerciseWorkoutGroup: Identifiable {
-    static let maximumWorkoutDuration: TimeInterval = 3 * 60 * 60
-
     let exercises: [Exercise]
 
     var id: String {
@@ -421,17 +335,5 @@ struct ExerciseWorkoutGroup: Identifiable {
 
     var duration: TimeInterval {
         max(0, endDate.timeIntervalSince(startDate))
-    }
-}
-
-extension Exercise {
-    static let legacyStartedAtFallbackInterval: TimeInterval = 10 * 60
-
-    var workoutDayReferenceDate: Date {
-        startedAt ?? date
-    }
-
-    var effectiveStartedAt: Date {
-        startedAt ?? date.addingTimeInterval(-Self.legacyStartedAtFallbackInterval)
     }
 }

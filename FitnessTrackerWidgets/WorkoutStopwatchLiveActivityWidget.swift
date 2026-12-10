@@ -27,15 +27,9 @@ struct WorkoutStopwatchLiveActivityWidget: Widget {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
-            .background {
-                LinearGradient(
-                    colors: [RestActivityStyle.surfaceHighlight, RestActivityStyle.surface],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
+            .background(RestActivityStyle.surface)
             .activityBackgroundTint(RestActivityStyle.surface)
-            .activitySystemActionForegroundColor(RestActivityStyle.accent)
+            .activitySystemActionForegroundColor(RestActivityStyle.primaryText)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -72,7 +66,7 @@ struct WorkoutStopwatchLiveActivityWidget: Widget {
             } minimal: {
                 RestActivitySymbol(size: 18)
             }
-            .keylineTint(RestActivityStyle.accent)
+            .keylineTint(RestActivityStyle.secondaryText)
         }
     }
 }
@@ -80,12 +74,11 @@ struct WorkoutStopwatchLiveActivityWidget: Widget {
 private enum RestActivityStyle {
     // These surfaces are always dark, including when the phone uses light
     // appearance. Explicit colors keep secondary labels legible in both modes.
-    static let surface = Color(red: 19 / 255, green: 20 / 255, blue: 20 / 255)
-    static let surfaceHighlight = Color(red: 32 / 255, green: 33 / 255, blue: 32 / 255)
-    static let accent = Color(red: 255 / 255, green: 135 / 255, blue: 108 / 255)
+    static let surface = Color(red: 25 / 255, green: 26 / 255, blue: 25 / 255)
+    // Activity surfaces stay neutral so they never introduce an unrelated
+    // accent alongside the app's user-selected finish.
     static let primaryText = Color(red: 249 / 255, green: 249 / 255, blue: 247 / 255)
     static let secondaryText = Color(red: 181 / 255, green: 184 / 255, blue: 191 / 255)
-    static let success = Color(red: 115 / 255, green: 211 / 255, blue: 143 / 255)
 }
 
 private struct RestActivitySymbol: View {
@@ -94,7 +87,7 @@ private struct RestActivitySymbol: View {
     var body: some View {
         Image(systemName: "stopwatch.fill")
             .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(RestActivityStyle.accent)
+            .foregroundStyle(RestActivityStyle.primaryText)
             .accessibilityLabel("Rest timer")
     }
 }
@@ -129,7 +122,7 @@ private struct CompletedSetsLabel: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(RestActivityStyle.success)
+                .foregroundStyle(RestActivityStyle.secondaryText)
                 .accessibilityHidden(true)
             Text(title)
                 .foregroundStyle(RestActivityStyle.secondaryText)
@@ -192,7 +185,7 @@ private struct RestElapsedTime: View {
         Text(timerInterval: startedAt...Date.distantFuture, countsDown: false, showsHours: true)
             .font(.system(size: size, weight: .semibold, design: .rounded))
             .monospacedDigit()
-            .foregroundStyle(RestActivityStyle.accent)
+            .foregroundStyle(RestActivityStyle.primaryText)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .multilineTextAlignment(alignment)
